@@ -46,6 +46,12 @@ class HttpHeadersTest {
     }
 
     @Test
+    fun acceptsFullWidthColon() {
+        val headers = HttpHeaders.parse("x-opencode-session：abc-123")
+        assertEquals("abc-123", headers["x-opencode-session"])
+    }
+
+    @Test
     fun parsesJsonObject() {
         val headers = HttpHeaders.parse("""{"Authorization":"Bearer x","x-opencode-session":"abc"}""")
         assertEquals("Bearer x", headers["Authorization"])
