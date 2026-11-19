@@ -18,25 +18,30 @@ object ChatHistory {
     /** 单轮的存活时长。超过这个时间的旧问答不再发给模型。 */
     private const val WINDOW_MS = 60 * 60 * 1000L
 
-    /** 最多带几轮。轮数直接乘进每次请求的 token 和首字延迟,不能不设上限。 */
-    private const val MAX_TURNS = 5
-
     // 按时间先后排列,队首最旧。锁住整个对象:写在模型线程、读也在模型线程,
     // 但一次问话可能有多个 dialogId 并发进来,不锁会读到半截的队列。
     private val turns = ArrayDeque<ChatTurn>()
 
-    /** 当前窗口内的历史,由旧到新。顺带把过期的清掉。 */
-    fun recent(now: Long = System.currentTimeMillis()): List<ChatTurn> = synchronized(turns) {
-        prune(now)
+    /** 当前窗口内的历史,由旧到新。顺带把过期的清掉。[maxTurns] 来自配置页。 */
+    fun recent(
+        now: Long = System.currentTimeMillis(),
+        maxTurns: Int = DEFAULT_CONTEXT_MAX_TURNS
+    ): List<ChatTurn> = synchronized(turns) {
+        prune(now, maxTurns)
         turns.toList()
     }
 
     /** 记一轮。问或答为空就不记 —— 空消息发给模型只会污染上下文。 */
-    fun record(question: String, answer: String, now: Long = System.currentTimeMillis()) {
+    fun record(
+        question: String,
+        answer: String,
+        now: Long = System.currentTimeMillis(),
+        maxTurns: Int = DEFAULT_CONTEXT_MAX_TURNS
+    ) {
         if (question.isBlank() || answer.isBlank()) return
         synchronized(turns) {
             turns.addLast(ChatTurn(question, answer, now))
-            prune(now)
+            prune(now, maxTurns)
         }
     }
 
@@ -44,8 +49,9 @@ object ChatHistory {
     fun clear() = synchronized(turns) { turns.clear() }
 
     // 读写两头都剪,保证队列既不超时也不超长。
-    private fun prune(now: Long) {
+    private fun prune(now: Long, maxTurns: Int) {
+        val cap = maxTurns.coerceIn(MIN_CONTEXT_TURNS, MAX_CONTEXT_TURNS)
         while (turns.isNotEmpty() && now - turns.first().time >= WINDOW_MS) turns.removeFirst()
-        while (turns.size > MAX_TURNS) turns.removeFirst()
+        while (turns.size > cap) turns.removeFirst()
     }
 }

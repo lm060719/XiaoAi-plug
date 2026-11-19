@@ -49,29 +49,8 @@ object McpClient {
     // 拉取失败后的冷却:getToolsCached 在小爱进程里同步跑,服务挂了的话每轮都等满超时太伤
     private const val FAIL_BACKOFF_MS = 60 * 1000L
 
-    fun parseHeaders(raw: String): Map<String, String> {
-        val map = mutableMapOf<String, String>()
-        if (raw.isBlank()) return map
-        val trimmed = raw.trim()
-        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-            try {
-                val json = JSONObject(trimmed)
-                for (key in json.keys()) {
-                    map[key] = json.optString(key)
-                }
-                return map
-            } catch (_: Throwable) {}
-        }
-        trimmed.lineSequence().forEach { line ->
-            val colonIdx = line.indexOf(':')
-            if (colonIdx > 0) {
-                val k = line.substring(0, colonIdx).trim()
-                val v = line.substring(colonIdx + 1).trim()
-                if (k.isNotEmpty()) map[k] = v
-            }
-        }
-        return map
-    }
+    /** 与 AI 接入共用同一套解析规则（每行 Key: Value，也支持 JSON）。 */
+    fun parseHeaders(raw: String): Map<String, String> = HttpHeaders.parse(raw)
 
     fun clearCache(serverId: String? = null) {
         if (serverId != null) {

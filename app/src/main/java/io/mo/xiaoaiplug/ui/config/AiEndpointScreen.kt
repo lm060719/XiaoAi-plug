@@ -22,6 +22,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.mo.xiaoaiplug.config.AiProvider
 import io.mo.xiaoaiplug.config.DEFAULT_SYSTEM_PROMPT
+import io.mo.xiaoaiplug.config.MAX_CONTEXT_TURNS
+import io.mo.xiaoaiplug.config.MAX_TOOL_ROUNDS
+import io.mo.xiaoaiplug.config.MIN_CONTEXT_TURNS
+import io.mo.xiaoaiplug.config.MIN_TOOL_ROUNDS
 import io.mo.xiaoaiplug.ui.ConfigViewModel
 import io.mo.xiaoaiplug.ui.ModelListState
 import io.mo.xiaoaiplug.ui.TestState
@@ -133,6 +137,28 @@ fun AiEndpointScreen(vm: ConfigViewModel, bottomInset: Dp, onBack: () -> Unit) {
             }
         }
 
+        item { SmallTitle("请求头") }
+        item {
+            Card(Modifier.fillMaxWidth(), insideMargin = CardContentPadding) {
+                ConfigTextField(
+                    value = config.customHeaders,
+                    onValueChange = { v -> vm.updateText { it.copy(customHeaders = v) } },
+                    label = "自定义请求头（每行 Key: Value）",
+                    useLabelAsPlaceholder = true,
+                    minLines = 2,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                )
+                Text(
+                    text = "会附加到所有 AI 请求；同名时覆盖默认头（如 Authorization）。" +
+                        "也支持 JSON。例如：x-opencode-session: 你的会话 ID",
+                    fontSize = MiuixTheme.textStyles.footnote2.fontSize,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+        }
+
         item { SmallTitle("系统提示词") }
         item {
             Card(Modifier.fillMaxWidth(), insideMargin = CardContentPadding) {
@@ -199,7 +225,25 @@ fun AiEndpointScreen(vm: ConfigViewModel, bottomInset: Dp, onBack: () -> Unit) {
                     checked = config.contextEnabled,
                     onCheckedChange = { on -> vm.update { it.copy(contextEnabled = on) } },
                     title = "记住前几轮说过什么",
-                    summary = "最近一小时内最多带 5 轮问答"
+                    summary = "最近一小时内最多带 ${config.contextMaxTurns} 轮问答"
+                )
+                StepperRow(
+                    title = "带几轮问答",
+                    summary = "轮数越多，上下文越完整，token 和首字延迟也越高。",
+                    value = "${config.contextMaxTurns} 轮",
+                    enabled = config.contextEnabled,
+                    canDecrease = config.contextMaxTurns > MIN_CONTEXT_TURNS,
+                    canIncrease = config.contextMaxTurns < MAX_CONTEXT_TURNS,
+                    onDecrease = {
+                        vm.update {
+                            it.copy(contextMaxTurns = (it.contextMaxTurns - 1).coerceAtLeast(MIN_CONTEXT_TURNS))
+                        }
+                    },
+                    onIncrease = {
+                        vm.update {
+                            it.copy(contextMaxTurns = (it.contextMaxTurns + 1).coerceAtMost(MAX_CONTEXT_TURNS))
+                        }
+                    }
                 )
                 Text(
                     text = "关掉的话每句话都是独立的，模型看不到上一句。" +
@@ -207,6 +251,29 @@ fun AiEndpointScreen(vm: ConfigViewModel, bottomInset: Dp, onBack: () -> Unit) {
                     fontSize = MiuixTheme.textStyles.footnote2.fontSize,
                     color = MiuixTheme.colorScheme.onBackgroundVariant,
                     modifier = Modifier.padding(horizontal = CardHorizontalPadding, vertical = 8.dp)
+                )
+            }
+        }
+
+        item { SmallTitle("工具执行") }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                StepperRow(
+                    title = "单轮工具调用上限",
+                    summary = "一次提问里模型最多能连续调用多少次工具。调高能做完更长的任务，代价是跑偏时要等更久。",
+                    value = "${config.maxToolRounds} 轮",
+                    canDecrease = config.maxToolRounds > MIN_TOOL_ROUNDS,
+                    canIncrease = config.maxToolRounds < MAX_TOOL_ROUNDS,
+                    onDecrease = {
+                        vm.update {
+                            it.copy(maxToolRounds = (it.maxToolRounds - 10).coerceAtLeast(MIN_TOOL_ROUNDS))
+                        }
+                    },
+                    onIncrease = {
+                        vm.update {
+                            it.copy(maxToolRounds = (it.maxToolRounds + 10).coerceAtMost(MAX_TOOL_ROUNDS))
+                        }
+                    }
                 )
             }
         }
@@ -250,6 +317,53 @@ fun AiEndpointScreen(vm: ConfigViewModel, bottomInset: Dp, onBack: () -> Unit) {
                 vm.dismissModelList()
             },
             onDismiss = { vm.dismissModelList() }
+        )
+    }
+}
+
+/** 配置页的「− N +」计数行。 */
+@Composable
+private fun StepperRow(
+    title: String,
+    summary: String,
+    value: String,
+    canDecrease: Boolean,
+    canIncrease: Boolean,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+    enabled: Boolean = true
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = CardHorizontalPadding, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title)
+            Text(
+                text = summary,
+                fontSize = MiuixTheme.textStyles.footnote2.fontSize,
+                color = MiuixTheme.colorScheme.onBackgroundVariant
+            )
+        }
+        TextButton(
+            text = "−",
+            onClick = onDecrease,
+            enabled = enabled && canDecrease,
+            minWidth = 0.dp,
+            insideMargin = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+        )
+        Text(
+            text = value,
+            modifier = Modifier.padding(horizontal = 10.dp)
+        )
+        TextButton(
+            text = "+",
+            onClick = onIncrease,
+            enabled = enabled && canIncrease,
+            minWidth = 0.dp,
+            insideMargin = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
         )
     }
 }

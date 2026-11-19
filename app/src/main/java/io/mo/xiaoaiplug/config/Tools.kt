@@ -810,7 +810,7 @@ object Tools {
      * 于是 `ps -A` 只看得见 su 自己拉起来的 ps/sh 两三个进程。
      * 非空 → 不触发 fallback → 工具一本正经地回"内存占用前 10 名:1. ps — 5MB"。
      * 模型不信这个结果,换 include_system 再调、再改用 run_shell 手搓 ps,
-     * 六轮 MAX_TOOL_ITERATIONS 烧光,用户看到"工具调用超过上限,未得到最终答案"。
+     * 把工具轮数上限烧光,用户看到"工具调用超过上限,未得到最终答案"。
      *
      * dumpsys 走 binder 问 AMS,不读 /proc,所以完全不受 hidepid 影响 —— 这也是为什么
      * 判据要落在"结果像不像真的"上,而不是"命令有没有报错":那条 ps 是**成功返回**的。
@@ -918,7 +918,7 @@ object Tools {
      * 拿 `du` 递归 /data/data 要遍历几十万个文件,实测直接撞穿 SHELL_TIMEOUT_SEC(15s)
      * 只回半截;`pm list packages` 只有包名没有体积;`dumpsys package` 几十万字符,
      * 一返回就被 MAX_TOOL_OUTPUT(6000)拦腰截断。模型于是换着命令重试,
-     * 六轮 MAX_TOOL_ITERATIONS 烧光,用户看到的就是"工具调用超过上限,未得到最终答案"。
+     * 把工具轮数上限烧光,用户看到的就是"工具调用超过上限,未得到最终答案"。
      *
      * 正路是 StorageStatsManager:它读的是**内核 quota 记账**(和"设置-存储"里那个
      * 数字同源),完全不遍历文件,一个包一次 binder 就同时拿到 apk / 数据 / 缓存三个数。

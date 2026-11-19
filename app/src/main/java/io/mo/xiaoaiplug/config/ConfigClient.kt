@@ -5,6 +5,14 @@ import android.net.Uri
 import android.os.Bundle
 import io.mo.xiaoaiplug.hook.dex.diagnosticText
 
+// 配置页的轮数上限。上下限同时用于读旧存档时的钳制和界面按钮。
+const val MIN_CONTEXT_TURNS = 1
+const val MAX_CONTEXT_TURNS = 50
+const val DEFAULT_CONTEXT_MAX_TURNS = 5
+const val MIN_TOOL_ROUNDS = 10
+const val MAX_TOOL_ROUNDS = 300
+const val DEFAULT_MAX_TOOL_ROUNDS = 100
+
 data class AiConfig(
     // 服务商 key(见 AiProvider.key)。空串 = 旧存档,按 OpenAI 兼容处理。
     val provider: String,
@@ -50,7 +58,14 @@ data class AiConfig(
     // 长回答自动播报只念开头一两句，提示去看屏幕；卡片和喇叭重播仍是全文。默认关闭。
     val speakBrief: Boolean = false,
     // 边生成边播报:答案还在生成时整句一出来就开始念(实验性,默认关)。条件不满足时退回整段播报。
-    val streamSpeech: Boolean = false
+    val streamSpeech: Boolean = false,
+    // AI 请求附加的自定义请求头。每行 Key: Value，也支持 JSON；留空不加。
+    // 同名时覆盖默认头（Authorization / x-api-key / Content-Type 都按用户填的发）。
+    val customHeaders: String = "",
+    // 对话上下文最多带几轮问答（最近一小时内）。
+    val contextMaxTurns: Int = DEFAULT_CONTEXT_MAX_TURNS,
+    // 单轮工具调用上限。模型连续调工具到这个轮数就强制作答。
+    val maxToolRounds: Int = DEFAULT_MAX_TOOL_ROUNDS
 ) {
     /** 解析后的 MCP 服务配置列表 */
     val mcpServers: List<McpServerConfig> get() = McpServerConfig.parseList(mcpServersRaw)
@@ -157,7 +172,14 @@ object ConfigClient {
             mcpServersRaw = result?.getString(ConfigKeys.MCP_SERVERS).orEmpty(),
             showThinking = result?.getString(ConfigKeys.SHOW_THINKING) == "true",
             speakBrief = result?.getString(ConfigKeys.SPEAK_BRIEF) == "true",
-            streamSpeech = result?.getString(ConfigKeys.STREAM_SPEECH) == "true"
+            streamSpeech = result?.getString(ConfigKeys.STREAM_SPEECH) == "true",
+            customHeaders = result?.getString(ConfigKeys.CUSTOM_HEADERS).orEmpty(),
+            contextMaxTurns = result?.getString(ConfigKeys.CONTEXT_MAX_TURNS)
+                ?.toIntOrNull()?.coerceIn(MIN_CONTEXT_TURNS, MAX_CONTEXT_TURNS)
+                ?: DEFAULT_CONTEXT_MAX_TURNS,
+            maxToolRounds = result?.getString(ConfigKeys.MAX_TOOL_ROUNDS)
+                ?.toIntOrNull()?.coerceIn(MIN_TOOL_ROUNDS, MAX_TOOL_ROUNDS)
+                ?: DEFAULT_MAX_TOOL_ROUNDS
         )
     }
 
@@ -186,6 +208,9 @@ object ConfigClient {
             putString(ConfigKeys.SKIP_TAKEOVER_PATTERN, config.skipTakeoverPattern)
             putString(ConfigKeys.AUTO_FIX_ACCESSIBILITY, config.autoFixAccessibility.toString())
             putString(ConfigKeys.MCP_SERVERS, config.mcpServersRaw)
+            putString(ConfigKeys.CUSTOM_HEADERS, config.customHeaders)
+            putString(ConfigKeys.CONTEXT_MAX_TURNS, config.contextMaxTurns.toString())
+            putString(ConfigKeys.MAX_TOOL_ROUNDS, config.maxToolRounds.toString())
         }
         return try {
             val out = context.contentResolver.call(uri, ConfigProvider.METHOD_SET, null, extras)

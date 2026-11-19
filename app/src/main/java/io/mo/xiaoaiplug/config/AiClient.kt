@@ -29,10 +29,8 @@ object AiClient {
     private const val TAG = "XiaoAiProbe"
     // 轮数上限之外还有时间预算:语音场景真正的约束是用户等多久,不是轮数。
     // 预算耗尽或到了最后一轮,都改成「强制作答轮」:不许再调工具,只凭已有结果回答。
-    // 早先没有收尾轮,第 6 轮模型还在调工具时前 5 轮查到的东西全部作废,
-    // 用户只听到"工具调用超过上限"。
-    private const val MAX_TOOL_ITERATIONS = 20
-    private const val TOOL_LOOP_BUDGET_MS = 60_000L
+    // 每轮按 15 秒算（和安装包里 100 轮 / 1500 秒的口径一致），轮数可在配置页调。
+    private const val TOOL_ROUND_BUDGET_MS = 15_000L
 
     /** 强制作答轮追加在最后一条工具结果后面的提示。 */
     private const val FORCE_ANSWER_NUDGE =
@@ -133,6 +131,7 @@ object AiClient {
                 URL("$base/models?limit=1000")
             }
         }
+        HttpHeaders.merge(headers, config.customHeaders)
         val text = getText(url, headers).trim()
         // 标准形状是 {"data":[{"id":…}]};有的兼容端点用 "models",也有直接返回数组的
         val items = if (text.startsWith("[")) JSONArray(text) else JSONObject(text).let {
@@ -156,7 +155,7 @@ object AiClient {
         val conn = url.openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "GET"
-            for ((k, v) in headers) conn.setRequestProperty(k, v)
+            HttpHeaders.apply(conn, headers)
             // 只是拉个列表,用户在界面上等着,不用像对话那样给足 30/60 秒
             conn.connectTimeout = 15000
             conn.readTimeout = 20000
@@ -351,15 +350,17 @@ object AiClient {
         messages.put(JSONObject().put("role", "user").put("content", userText))
 
         val loopStart = System.currentTimeMillis()
+        val maxRounds = config.maxToolRounds.coerceIn(MIN_TOOL_ROUNDS, MAX_TOOL_ROUNDS)
+        val loopBudgetMs = maxRounds * TOOL_ROUND_BUDGET_MS
         // 上一轮有动作被 allowMutating 拦下:这轮动不了手,再给工具只会换着法子重试。
         var actionBlocked = false
-        for (iter in 0 until MAX_TOOL_ITERATIONS) {
+        for (iter in 0 until maxRounds) {
             thinking.nextRound()
             // 第 0 轮还没有任何工具结果,不存在"凭已有结果作答",所以收尾轮最早从第 1 轮起。
             val forceAnswer = iter > 0 && (
                 actionBlocked ||
-                    iter == MAX_TOOL_ITERATIONS - 1 ||
-                    System.currentTimeMillis() - loopStart > TOOL_LOOP_BUDGET_MS
+                    iter == maxRounds - 1 ||
+                    System.currentTimeMillis() - loopStart > loopBudgetMs
                 )
             if (forceAnswer) {
                 Log.i(TAG, "forcing final answer at iter=$iter (blocked=$actionBlocked, " +
@@ -598,6 +599,7 @@ object AiClient {
         val url = URL(if (base.endsWith("/chat/completions")) base else "$base/chat/completions")
         val headers = HashMap<String, String>()
         if (config.apiKey.isNotBlank()) headers["Authorization"] = "Bearer ${config.apiKey}"
+        HttpHeaders.merge(headers, config.customHeaders)
         return Triple(url, headers, body)
     }
 
@@ -712,6 +714,7 @@ object AiClient {
         val headers = HashMap<String, String>()
         headers["anthropic-version"] = ANTHROPIC_VERSION
         if (config.apiKey.isNotBlank()) headers["x-api-key"] = config.apiKey
+        HttpHeaders.merge(headers, config.customHeaders)
         return Triple(url, headers, body)
     }
 
@@ -794,7 +797,7 @@ object AiClient {
         try {
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/json")
-            for ((k, v) in headers) conn.setRequestProperty(k, v)
+            HttpHeaders.apply(conn, headers)
             conn.doOutput = true
             conn.connectTimeout = 30000
             conn.readTimeout = 60000
@@ -835,7 +838,7 @@ object AiClient {
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Accept", "text/event-stream")
-            for ((k, v) in headers) conn.setRequestProperty(k, v)
+            HttpHeaders.apply(conn, headers)
             conn.doOutput = true
             conn.connectTimeout = 30000
             // 流式下 readTimeout 是「两次数据之间」的间隔,不是总时长 —— 60s 没有 token 才算超时,足够。

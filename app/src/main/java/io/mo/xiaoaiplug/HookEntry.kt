@@ -2523,7 +2523,7 @@ class HookEntry : IXposedHookLoadPackage {
                 // 开关关着时顺手清空:设置页在**另一个进程**,那边调 clear() 清不到这份内存,
                 // 不在这清的话关了再开会接上一小时前的话茬。
                 val history = if (config.contextEnabled) {
-                    ChatHistory.recent()
+                    ChatHistory.recent(maxTurns = config.contextMaxTurns)
                 } else {
                     ChatHistory.clear()
                     emptyList()
@@ -2548,7 +2548,9 @@ class HookEntry : IXposedHookLoadPackage {
                     // 答成了才记进历史 —— 失败的轮次不该污染后面的上下文。
                     // 一次问话只走到这里一次(ReplyTurns.tryStart 挡住了并发,答案命中
                     // utteranceAnswers 缓存的重复提问根本不会再调 startAiCall),所以不会重复记。
-                    if (config.contextEnabled) ChatHistory.record(queryText, answer)
+                    if (config.contextEnabled) {
+                        ChatHistory.record(queryText, answer, maxTurns = config.contextMaxTurns)
+                    }
                 }
                 // 先把卡片/注入/历史都落好,再开口,让画面和声音基本同时到
                 for (id in utteranceDialogs[key].orEmpty()) {

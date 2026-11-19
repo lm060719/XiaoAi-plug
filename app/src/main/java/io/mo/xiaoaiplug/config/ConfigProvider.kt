@@ -44,6 +44,13 @@ object ConfigKeys {
 
     // 多轮上下文:把最近一小时内的问答一起发给模型(见 ChatHistory)
     const val CONTEXT_ENABLED = "context_enabled"
+    // 最多带几轮问答(1..50)
+    const val CONTEXT_MAX_TURNS = "context_max_turns"
+
+    // AI 请求附加的自定义请求头。每行 Key: Value，也支持 JSON。
+    const val CUSTOM_HEADERS = "custom_headers"
+    // 单轮工具调用上限(10..300)
+    const val MAX_TOOL_ROUNDS = "max_tool_rounds"
 
     // 白名单直通:问话命中这条正则就完全不接管(不起泵、不调模型、不替换),原生行为照旧
     const val SKIP_TAKEOVER_ENABLED = "skip_takeover_enabled"
@@ -61,6 +68,7 @@ object ConfigKeys {
         BLOCK_WEB_SEARCH, WEB_SEARCH_ALLOW_WORDS,
         SPEAK_ANSWER, SHOW_THINKING, SPEAK_BRIEF, STREAM_SPEECH,
         ENABLED_TOOLS, SHELL_POLICY, USE_NATIVE_TOOLS, CONTEXT_ENABLED,
+        CONTEXT_MAX_TURNS, CUSTOM_HEADERS, MAX_TOOL_ROUNDS,
         SKIP_TAKEOVER_ENABLED, SKIP_TAKEOVER_PATTERN,
         AUTO_FIX_ACCESSIBILITY,
         MCP_SERVERS
