@@ -7,6 +7,7 @@ import android.os.Looper
 import android.util.Log
 import io.mo.xiaoaiplug.config.AiClient
 import io.mo.xiaoaiplug.island.HostIslandBridge
+import io.mo.xiaoaiplug.island.IslandTaskControl
 import io.mo.xiaoaiplug.island.NativeIsland
 import io.mo.xiaoaiplug.config.AiConfig
 import io.mo.xiaoaiplug.config.ChatHistory
@@ -2565,10 +2566,15 @@ class HookEntry : IXposedHookLoadPackage {
                 // 上下文在**发请求前**取一次:一小时窗口内的旧问答,不含本轮。
                 // 开关关着时顺手清空:设置页在**另一个进程**,那边调 clear() 清不到这份内存,
                 // 不在这清的话关了再开会接上一小时前的话茬。
+                IslandTaskControl.start(key, Thread.currentThread())
                 val islandCtx = currentApplicationContext()
                 NativeIsland.applyEnabled(config.islandEnabled)
                 if (config.islandEnabled && islandCtx != null) {
-                    NativeIsland.begin(islandCtx)
+                    NativeIsland.begin(
+                        islandCtx,
+                        onStop = { IslandTaskControl.cancel(key) },
+                        onSupplement = { text -> IslandTaskControl.supplement(key, text) }
+                    )
                 }
                 val history = if (config.contextEnabled) {
                     ChatHistory.recent(maxTurns = config.contextMaxTurns)
@@ -2579,11 +2585,19 @@ class HookEntry : IXposedHookLoadPackage {
                 // 流式已重开:此前工具全挂是因为 arguments/name 的 JSON null 被 optString 拼成
                 // 字面量 "null" 毁了参数(已加 isNull 防护)。带着调试日志一起放出去,真机核对。
                 val answer = AiClient.chat(
-                    config, queryText, currentApplicationContext(), history, streamSinkFor(key, config)
+                    config, queryText, currentApplicationContext(), history, streamSinkFor(key, config),
+                    shouldStop = { IslandTaskControl.isCancelled(key) },
+                    nextSupplement = { IslandTaskControl.takeSupplement(key) }
                 ) {
                     replyTurns.isCurrent(key) && utteranceDialogs[key].orEmpty().any { isOurs(it) }
                 }
+                if (IslandTaskControl.isCancelled(key)) {
+                    IslandTaskControl.finish(key)
+                    NativeIsland.hide()
+                    return@Thread
+                }
                 if (!replyTurns.isCurrent(key)) {
+                    IslandTaskControl.finish(key)
                     NativeIsland.hide()
                     return@Thread
                 }
@@ -2610,8 +2624,15 @@ class HookEntry : IXposedHookLoadPackage {
                 // 播报按 key 走,保证一次问话只出一次声(哪怕有好几个 dialogId)
                 speakAnswer(key, answer)
                 NativeIsland.finish(!failed, if (failed) "调用失败" else "")
+                IslandTaskControl.finish(key)
             } catch (t: Throwable) {
+                if (IslandTaskControl.isCancelled(key)) {
+                    IslandTaskControl.finish(key)
+                    NativeIsland.hide()
+                    return@Thread
+                }
                 NativeIsland.finish(false, "调用失败")
+                IslandTaskControl.finish(key)
                 Log.i(TAG, "AI call failed key=$key: $t")
                 if (replyTurns.isCurrent(key)) {
                     // 按异常类型说清楚是 Key、网络还是服务商的问题,不再一律念"无法解析的工具调用"。

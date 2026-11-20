@@ -34,4 +34,16 @@ class IslandTemplatesTest {
         assertEquals(1, v2.getJSONArray("actions").length())
         assertTrue(v2.getBoolean("islandFirstFloat"))
     }
+
+    @Test
+    fun fallbackSupportsSupplementAction() {
+        val v2 = JSONObject(
+            IslandTemplates.fallbackParam("小爱正在执行", "处理中", -1, false, true)
+        ).getJSONObject("param_v2")
+
+        val actions = v2.getJSONArray("actions")
+        assertEquals(1, actions.length())
+        assertEquals("miui.focus.action_2", actions.getJSONObject(0).getString("action"))
+        assertTrue(v2.getBoolean("islandFirstFloat"))
+    }
 }

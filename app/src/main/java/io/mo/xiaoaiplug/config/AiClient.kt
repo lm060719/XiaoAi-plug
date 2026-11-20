@@ -87,8 +87,12 @@ object AiClient {
     /** 强制作答轮模型仍不肯作答时的软失败答案。和 [FAILED_ANSWER] 一样不能缓存、不能记历史。 */
     const val CAPPED_ANSWER = "(查询步骤太多，没能得出答案)"
 
+    /** 用户在岛上点了停止。调用方按取消处理,不播报、不记历史。 */
+    const val CANCELLED_ANSWER = "(任务已停止)"
+
     /** 调用方用它认软失败,别各自拿字符串比对。 */
-    fun isSoftFailure(answer: String): Boolean = answer == FAILED_ANSWER || answer == CAPPED_ANSWER
+    fun isSoftFailure(answer: String): Boolean =
+        answer == FAILED_ANSWER || answer == CAPPED_ANSWER || answer == CANCELLED_ANSWER
 
     /**
      * 硬失败([chat] 抛异常)时念给用户、写进卡片的那句话。
@@ -264,6 +268,8 @@ object AiClient {
         ctx: Context? = null,
         history: List<ChatTurn> = emptyList(),
         sink: StreamSink? = null,
+        shouldStop: () -> Boolean = { false },
+        nextSupplement: () -> String? = { null },
         allowMutating: () -> Boolean = { true }
     ): String {
         // 包一层只为埋点:chatInternal 有三个 return 点,逐个改容易漏。
@@ -283,7 +289,10 @@ object AiClient {
             }
         }
         return try {
-            val answer = chatInternal(config, userText, ctx, history, recordingSink, allowMutating, steps, thinking)
+            val answer = chatInternal(
+                config, userText, ctx, history, recordingSink,
+                shouldStop, nextSupplement, allowMutating, steps, thinking
+            )
             LogClient.chat(
                 ctx, userText, answer, config.effectiveModel,
                 System.currentTimeMillis() - started, formatSteps(steps), thinking.text()
@@ -313,6 +322,8 @@ object AiClient {
         ctx: Context?,
         history: List<ChatTurn>,
         sink: StreamSink?,
+        shouldStop: () -> Boolean,
+        nextSupplement: () -> String?,
         allowMutating: () -> Boolean,
         steps: MutableList<Pair<String, Long>>,
         thinking: ThinkingTrace
@@ -360,6 +371,32 @@ object AiClient {
         // 上一轮有动作被 allowMutating 拦下:这轮动不了手,再给工具只会换着法子重试。
         var actionBlocked = false
         for (iter in 0 until maxRounds) {
+            if (shouldStop()) {
+                sink?.onDiscard()
+                Log.i(TAG, "cancelled by island stop action")
+                return CANCELLED_ANSWER
+            }
+            // 岛上的「补充」在下一轮开始前塞进最后一条消息，模型下一轮就能看到。
+            // 不另起一条 user 消息：Anthropic 那边工具结果本身就是 user，连续两条会被部分代理拒绝。
+            nextSupplement()?.takeIf { it.isNotBlank() }?.let { text ->
+                val last = messages.optJSONObject(messages.length() - 1)
+                if (last != null) {
+                    when (val content = last.opt("content")) {
+                        is JSONArray -> content.put(
+                            JSONObject().put("type", "text").put("text", "【用户补充要求】$text")
+                        )
+                        else -> last.put(
+                            "content",
+                            last.optString("content") + "\n\n【用户补充要求】$text"
+                        )
+                    }
+                } else {
+                    messages.put(
+                        JSONObject().put("role", "user").put("content", "【用户补充要求】$text")
+                    )
+                }
+                Log.i(TAG, "supplement injected: $text")
+            }
             thinking.nextRound()
             // 第 0 轮还没有任何工具结果,不存在"凭已有结果作答",所以收尾轮最早从第 1 轮起。
             val forceAnswer = iter > 0 && (

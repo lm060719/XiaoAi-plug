@@ -52,8 +52,10 @@ object IslandTemplates {
         title: String,
         text: String,
         progress: Int = -1,
-        stopAction: Boolean = false
+        stopAction: Boolean = false,
+        supplementAction: Boolean = false
     ): String {
+        val interactive = stopAction || supplementAction
         val builder = resolve(context)
         if (builder != null) {
             try {
@@ -64,17 +66,18 @@ object IslandTemplates {
                 json.optJSONObject("param_v2")?.let { p ->
                     p.put("content", text)
                     p.optJSONObject("imageTextInfoRight")?.optJSONObject("textInfo")?.put("title", text)
-                    p.put("islandFirstFloat", stopAction)
+                    p.put("islandFirstFloat", interactive)
                     p.put("enableFloat", false)
                     if (progress >= 0) p.put("progressInfo", JSONObject().put("progress", progress))
-                    if (stopAction) p.put("actions", stopActions()) else p.remove("actions")
+                    val actions = actionsJson(stopAction, supplementAction)
+                    if (actions.length() > 0) p.put("actions", actions) else p.remove("actions")
                 }
                 return json.toString()
             } catch (t: Throwable) {
                 Log.w(TAG, "native island template failed: ${t.message}")
             }
         }
-        return fallbackParam(title, text, progress, stopAction)
+        return fallbackParam(title, text, progress, stopAction, supplementAction)
     }
 
     fun iconBundle(context: Context): Bundle {
@@ -100,6 +103,9 @@ object IslandTemplates {
         out.putParcelable("miui.focus.pic_aod", drawable)
         out.putParcelable("miui.focus.pic_start", drawable)
         out.putParcelable("miui.focus.pic_imageText", drawable)
+        // 岛上的「停止 / 补充」按钮图标；没有宿主图标时用应用图标顶上
+        out.putParcelable("miui.focus.pic_action_close", drawable)
+        out.putParcelable("miui.focus.pic_action_close_dark", drawable)
         return out
     }
 
@@ -167,11 +173,18 @@ object IslandTemplates {
     }
 
     /** 宿主模板不可用时的兜底布局。字段照抄安装包 11.0.9 的 fallback JSON。 */
-    fun fallbackParam(title: String, text: String, progress: Int, stopAction: Boolean): String {
+    fun fallbackParam(
+        title: String,
+        text: String,
+        progress: Int,
+        stopAction: Boolean,
+        supplementAction: Boolean = false
+    ): String {
+        val interactive = stopAction || supplementAction
         val param = JSONObject()
         param.put("protocol", 1)
         param.put("business", "xiaoai_task")
-        param.put("islandFirstFloat", stopAction)
+        param.put("islandFirstFloat", interactive)
         param.put("enableFloat", false)
         param.put("updatable", true)
         param.put("filterWhenNoPermission", false)
@@ -193,20 +206,35 @@ object IslandTemplates {
             .put("textInfo", JSONObject().put("frontTitle", "小爱").put("title", text.take(8)))
         val right = JSONObject()
             .put("type", 2)
-            .put("textInfo", JSONObject().apply { if (stopAction) put("title", "处理中") })
+            .put("textInfo", JSONObject().apply { if (interactive) put("title", "处理中") })
         val island = JSONObject()
-            .put("islandProperty", if (stopAction) 2 else 1)
+            .put("islandProperty", if (interactive) 2 else 1)
             .put("smallIslandArea", smallArea)
             .put("bigIslandArea", JSONObject().put("imageTextInfoLeft", left).put("imageTextInfoRight", right))
         param.put("param_island", island)
-        if (stopAction) param.put("actions", stopActions())
+        val actions = actionsJson(stopAction, supplementAction)
+        if (actions.length() > 0) param.put("actions", actions)
         return JSONObject().put("param_v2", param).toString()
     }
 
-    private fun stopActions(): JSONArray = JSONArray().put(
-        JSONObject()
-            .put("action", "miui.focus.action_stop")
-            .put("type", 0)
-            .put("actionTitle", "停止任务")
-    )
+    /**
+     * 宿主的焦点通知/岛按 `miui.focus.action_N` 去 `miui.focus.actions` 里找对应的
+     * Notification.Action；1=停止，2=补充。两个 action 的 PendingIntent 由 NativeIsland 提供。
+     */
+    fun actionsJson(stop: Boolean, supplement: Boolean): JSONArray {
+        val actions = JSONArray()
+        if (stop) actions.put(
+            JSONObject()
+                .put("action", "miui.focus.action_1")
+                .put("type", 0)
+                .put("actionTitle", "停止")
+        )
+        if (supplement) actions.put(
+            JSONObject()
+                .put("action", "miui.focus.action_2")
+                .put("type", 0)
+                .put("actionTitle", "补充")
+        )
+        return actions
+    }
 }
