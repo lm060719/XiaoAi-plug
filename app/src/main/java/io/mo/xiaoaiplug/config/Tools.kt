@@ -131,6 +131,8 @@ object Tools {
         DISABLED,
         /** 只放行只读命令([isReadOnlyShell]),会改设备状态的一律拒 —— 保留查询、禁掉动手。 */
         READONLY,
+        /** 每条命令执行前都弹卡片,由用户当场决定是否执行。 */
+        ASK,
         /** 当前行为:写命令仍受"仅接管轮执行"的 allowMutating 闸约束,但不再额外限制。 */
         FULL;
 
@@ -138,6 +140,7 @@ object Tools {
             fun fromKey(s: String): ShellPolicy = when (s.trim().lowercase()) {
                 "disabled", "off" -> DISABLED
                 "readonly", "read_only" -> READONLY
+                "ask", "confirm" -> ASK
                 else -> FULL
             }
         }
@@ -299,10 +302,12 @@ object Tools {
     fun toPromptSpec(specs: List<Spec>): String {
         if (specs.isEmpty()) return ""
         val sb = StringBuilder()
-        sb.append("你可以调用以下工具获取设备真实信息。需要调用时，输出且仅输出：\n")
+        sb.append("你可以调用以下工具获取设备真实信息。\n")
+        sb.append("正文是给用户看的回复；需要调用工具时，在正文里插入：\n")
         sb.append("<tool_call>{\"name\":\"工具名\",\"arguments\":{...}}</tool_call>\n")
         sb.append("必须使用上面的 JSON 格式，不要用 XML 标签形式。可以一次输出多个 tool_call。\n")
-        sb.append("拿到 <tool_response> 后，用简洁口语回答用户，不要复述原始数据。\n\n")
+        sb.append("工具执行完会收到 <tool_response>。继续在正文里推进：可以再调用工具，也可以直接给出最终答案。\n")
+        sb.append("不要把工具调用写进思考内容，思考区不会执行任何工具。拿到结果后不要复述原始数据。\n\n")
         sb.append("可用工具：\n")
         for (s in specs) {
             sb.append("- ").append(s.name).append(": ").append(modelDescription(s))
@@ -329,14 +334,18 @@ object Tools {
         ctx: Context?,
         allowMutating: Boolean = true,
         shellPolicy: ShellPolicy = ShellPolicy.FULL,
-        mcpServers: List<McpServerConfig> = emptyList()
+        mcpServers: List<McpServerConfig> = emptyList(),
+        confirmShell: ((String) -> Boolean)? = null
     ): String {
         val spec = findSpec(name, mcpServers)
             ?: return "error: unknown tool \"$name\""
+        val command = if (name == RUN_SHELL) {
+            args.optString("command", args.optString("cmd", "")).trim()
+        } else ""
         // run_shell 单独过一道策略闸(它是唯一接受任意命令串的工具)。这道闸在 allowMutating
         // 之前:毁灭性命令即使在接管轮、即使策略全开,也一律硬拦。
         if (name == RUN_SHELL) {
-            shellDenial(args.optString("command", args.optString("cmd", "")).trim(), shellPolicy)
+            shellDenial(command, shellPolicy)
                 ?.let { Log.w(TAG, "shell policy blocked run_shell ($shellPolicy)"); return it }
         }
         val mutating = spec.mutatingWhen?.invoke(args) ?: spec.mutating
@@ -346,6 +355,15 @@ object Tools {
                     "请只作答，不要尝试执行任何会改变设备状态的操作，" +
                     "也不要换别的工具（包括 run_shell）重试同一个动作。"
         }
+        // 「询问」策略：命令已通过硬拦和接管闸，执行前等用户在卡片上确认。
+        if (needsShellConfirmation(name, command, shellPolicy)) {
+            val approve = confirmShell
+                ?: return "error: 当前「shell 安全策略」为「询问」，但确认界面不可用，命令未执行。"
+            if (!approve(command)) {
+                Log.i(TAG, "run_shell confirmation denied: $command")
+                return "error: 用户取消了本次命令执行，命令没有执行。请如实告诉用户，或改用只读查询。"
+            }
+        }
         return try {
             spec.handler(args, ctx).take(MAX_TOOL_OUTPUT)
         } catch (t: Throwable) {
@@ -353,6 +371,10 @@ object Tools {
             "error: ${t.javaClass.simpleName}: ${t.message}"
         }
     }
+
+    /** 「询问」策略是否需要在执行前弹卡片。纯逻辑，给 ShellGateTest 直接测。 */
+    internal fun needsShellConfirmation(name: String, command: String, policy: ShellPolicy): Boolean =
+        name == RUN_SHELL && policy == ShellPolicy.ASK && command.isNotEmpty()
 
     /**
      * run_shell 策略闸。返回拒绝理由(直接回给模型,让它换只读工具或如实告知用户)或 null(放行)。
@@ -383,6 +405,7 @@ object Tools {
                 if (isReadOnlyShell(cmd)) null
                 else "error: 当前「shell 安全策略」为「仅只读」，会改变设备状态的命令已禁用。" +
                         "只能执行查询类命令（getprop / cat / ls / dumpsys / settings get / pm list 等）。"
+            ShellPolicy.ASK -> null   // 具体确认在 execute() 里，排在接管闸之后
             ShellPolicy.FULL -> null
         }
     }

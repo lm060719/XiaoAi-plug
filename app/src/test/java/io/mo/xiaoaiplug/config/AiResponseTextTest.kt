@@ -50,7 +50,8 @@ class AiResponseTextTest {
         val parts = AiResponseText.fromMessage(JSONObject().put("content",
             "<think>考虑 <tool_call>{\"name\":\"run_shell\"}</tool_call>"))
         assertEquals("", parts.answer)
-        assertTrue(parts.thinking.contains("run_shell"))
+        assertEquals("考虑", parts.thinking)
+        assertFalse(parts.thinking.contains("run_shell"))
     }
 
     @Test fun ordinaryTextAndTagExamplesInCodeRemainAnswers() {

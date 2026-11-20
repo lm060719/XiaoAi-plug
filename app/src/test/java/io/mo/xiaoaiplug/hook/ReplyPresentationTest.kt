@@ -1,122 +1,156 @@
 package io.mo.xiaoaiplug.hook
 
+import io.mo.xiaoaiplug.config.AiClient
 import org.junit.Assert.*
 import org.junit.Test
 
 class ReplyPresentationTest {
-    @Test fun toolRoundsKeepThinkingWhileDiscardingProvisionalAnswers() {
-        val reply = ReplyPresentation(showThinking = true)
-        reply.onThinking("先检查")
-        reply.onThinking("先检查电量") // 累计快照不能重复添加
-        reply.onAnswer("正在调用工具")
-        reply.onDiscard()
-        reply.onThinking("电量已确认")
+
+    private fun presentation(showThinking: Boolean = true, clock: () -> Long = { 0L }) =
+        ReplyPresentation(showThinking, clock)
+
+    private fun call(label: String, detail: String = "") =
+        AiClient.ToolCallInfo("tool", label, detail)
+
+    private fun thinking(text: String, live: Boolean, durationMs: Long) =
+        ReplyPresentation.Segment.Thinking(text, live, durationMs, expanded = false)
+
+    private fun tool(
+        label: String,
+        name: String = "tool",
+        args: String = "",
+        status: ReplyPresentation.ToolStatus = ReplyPresentation.ToolStatus.RUNNING,
+        detail: String = "",
+        output: String = "",
+        durationMs: Long = 0,
+        expanded: Boolean = false
+    ) = ReplyPresentation.Segment.Tool(name, label, args, status, detail, output, durationMs, expanded)
+
+    @Test fun eachRoundAlternatesThinkingTextAndToolExecution() {
+        var time = 1_000L
+        val reply = presentation(clock = { time })
+
+        reply.onThinking("先查电量")
+        assertEquals(thinking("先查电量", live = true, 0), reply.display("").segments[0])
+
+        time = 3_000L
+        reply.onToolRound("我先查一下电量", listOf(call("电量与充电状态")))
+        val afterTool = reply.display("")
+        assertEquals("", afterTool.text)
+        assertEquals(3, afterTool.segments.size)
+        assertEquals(thinking("先查电量", live = false, 2000), afterTool.segments[0])
+        assertEquals(ReplyPresentation.Segment.Text("我先查一下电量"), afterTool.segments[1])
+        assertEquals(tool("电量与充电状态"), afterTool.segments[2])
+        assertFalse(afterTool.waiting)
+
+        reply.onToolResults(listOf(AiClient.ToolResultInfo("tool", ok = true)))
+        assertEquals(
+            ReplyPresentation.ToolStatus.DONE,
+            (reply.display("").segments[2] as ReplyPresentation.Segment.Tool).status
+        )
+
+        time = 4_000L
+        reply.onThinking("电量确认")
         reply.onComplete("电量是 80%")
-        val expanded = reply.display("占位")
-        assertTrue(expanded.expanded)
-        assertEquals("▾ 思考过程", expanded.title)
-        assertEquals("先检查电量\n\n电量已确认", expanded.thinking)
-        assertEquals("电量是 80%", expanded.text)
-        reply.toggleThinking()
-        val collapsed = reply.display("占位")
-        assertFalse(collapsed.expanded)
-        assertEquals("▸ 思考过程", collapsed.title)
-        assertEquals(expanded.thinking, collapsed.thinking)
-        assertEquals(expanded.text, collapsed.text)
-        reply.toggleThinking()
-        assertTrue(reply.display("占位").expanded)
+
+        val done = reply.display("")
+        assertEquals("电量是 80%", done.text)
+        assertEquals(4, done.segments.size)
+        assertEquals(thinking("电量确认", live = false, 0), done.segments[3])
+        assertFalse(done.waiting)
     }
 
-    @Test fun disabledDisplayAndModelsWithoutThinkingKeepPlainAnswers() {
-        val disabled = ReplyPresentation(showThinking = false)
-        disabled.onThinking("不应显示")
-        disabled.onDiscard()
-        disabled.onComplete("答案")
-        assertEquals(ReplyPresentation.Display("答案"), disabled.display("占位"))
-        val normal = ReplyPresentation(showThinking = true)
-        normal.onComplete("普通答案")
-        assertEquals(ReplyPresentation.Display("普通答案"), normal.display("占位"))
+    @Test fun toolDetailsCarryCommandOutputAndDuration() {
+        val reply = presentation()
+        reply.onToolRound("", listOf(call("执行 shell 命令", detail = "id")))
+        assertEquals(tool("执行 shell 命令", args = "id"), reply.display("").segments.single())
+
+        reply.onToolResults(listOf(AiClient.ToolResultInfo(
+            "tool", ok = true, output = "uid=0(root)", durationMs = 120
+        )))
+        val done = reply.display("").segments.single() as ReplyPresentation.Segment.Tool
+        assertEquals(ReplyPresentation.ToolStatus.DONE, done.status)
+        assertEquals("uid=0(root)", done.output)
+        assertEquals(120, done.durationMs)
+
+        reply.toggleTool(0)
+        assertTrue((reply.display("").segments.single() as ReplyPresentation.Segment.Tool).expanded)
+        reply.toggleTool(0)
+        assertFalse((reply.display("").segments.single() as ReplyPresentation.Segment.Tool).expanded)
     }
 
-    @Test fun lateCardReadsLatestThinkingAndFailureReplacesPartialAnswer() {
-        val reply = ReplyPresentation(showThinking = true)
-        reply.onThinking("正在分析")
-        assertEquals(ReplyPresentation.Display("等待答案", "▾ 思考中…", "正在分析", true, waiting = true),
-            reply.display("等待答案"))
-        reply.onAnswer("部分答案")
-        reply.onComplete("请求失败")
-        assertEquals(ReplyPresentation.Display("请求失败", "▾ 思考过程", "正在分析", true),
-            reply.display("占位"))
+    @Test fun failedToolStepCarriesItsReasonAndOutput() {
+        val reply = presentation()
+        reply.onToolRound("", listOf(call("执行 shell 命令"), call("WiFi 状态")))
+        reply.onToolResults(listOf(
+            AiClient.ToolResultInfo("tool", ok = false, detail = "权限不足", output = "error: 权限不足"),
+            AiClient.ToolResultInfo("tool", ok = true, output = "已连接")
+        ))
+        val segments = reply.display("").segments
+        val first = segments[0] as ReplyPresentation.Segment.Tool
+        val second = segments[1] as ReplyPresentation.Segment.Tool
+        assertEquals(ReplyPresentation.ToolStatus.FAILED, first.status)
+        assertEquals("权限不足", first.detail)
+        assertEquals("error: 权限不足", first.output)
+        assertEquals(ReplyPresentation.ToolStatus.DONE, second.status)
+        assertEquals("已连接", second.output)
     }
 
-    @Test fun longThinkingAndAnswersRemainInSeparateRegionsAfterToggling() {
-        val reply = ReplyPresentation(showThinking = true)
-        val thought = (1..100).joinToString("\n") { "思考第 $it 行" }
-        reply.onThinking(thought)
-        reply.onComplete("最终答案")
-        assertEquals("最终答案", reply.text("占位"))
-        assertEquals(thought, reply.display("占位").thinking)
-        reply.toggleThinking()
-        assertFalse(reply.display("占位").expanded)
-        assertEquals("最终答案", reply.text("占位"))
-        reply.toggleThinking()
-        assertTrue(reply.display("占位").expanded)
-        assertEquals(thought, reply.display("占位").thinking)
-    }
-
-    @Test fun newRepliesStartExpandedAndDoNotInheritPreviousCardsState() {
-        val old = ReplyPresentation(showThinking = true)
-        old.onThinking("旧轮思考")
-        old.onComplete("旧答案")
-        old.toggleThinking()
-        val current = ReplyPresentation(showThinking = true)
-        current.onThinking("新轮思考")
-        current.onAnswer("新答案")
-        assertFalse(old.display("占位").expanded)
-        assertTrue(current.display("占位").expanded)
-        current.toggleThinking()
-        current.onThinking("新轮思考正在更新")
-        current.onDiscard()
-        current.onThinking("工具返回后的思考")
-        assertFalse(current.display("占位").expanded)
-        assertEquals("新轮思考正在更新\n\n工具返回后的思考", current.display("占位").thinking)
-        assertEquals("旧轮思考", old.display("占位").thinking)
-    }
-
-    @Test fun nativeWaitingEndsWithAnswerAndResumesDuringToolExecution() {
-        val reply = ReplyPresentation(showThinking = true)
-        assertEquals(ReplyPresentation.Display("", waiting = true), reply.display(""))
-        reply.onThinking("查询设备信息")
-        assertTrue(reply.display("").waiting)
-        assertEquals("", reply.text(""))
-        reply.onAnswer("准备查询")
-        assertFalse(reply.display("").waiting)
+    @Test fun discardOnlyRemovesTheUncommittedRound() {
+        val reply = presentation()
+        reply.onToolRound("先查电量", listOf(call("电量")))
+        reply.onToolResults(listOf(AiClient.ToolResultInfo("tool", ok = true)))
+        reply.onAnswer("半句残片")
         reply.onDiscard()
-        assertTrue(reply.display("").waiting)
-        assertEquals("查询设备信息", reply.display("").thinking)
+        assertEquals("", reply.display("").text)
+        assertEquals(2, reply.display("").segments.size)
         reply.onComplete("电量是 80%")
-        assertFalse(reply.display("").waiting)
         assertEquals("电量是 80%", reply.text(""))
+        assertEquals(2, reply.display("").segments.size)
     }
 
-    @Test fun failureOrEmptyCompletionDoesNotLeaveNativeLoadingRunning() {
-        val reply = ReplyPresentation(showThinking = false)
-        reply.onComplete("请求失败")
+    @Test fun waitingEndsAsSoonAsTheRoundHasTextOrTools() {
+        val reply = presentation()
+        assertTrue(reply.display("").waiting)
+        reply.onThinking("分析中")
+        assertTrue(reply.display("").waiting)
+        reply.onAnswer("我先查一下")
         assertFalse(reply.display("").waiting)
-        assertEquals("请求失败", reply.text(""))
-        val empty = ReplyPresentation(showThinking = true)
-        empty.onComplete("")
-        assertFalse(empty.display("").waiting)
+        reply.onToolRound("我先查一下", listOf(call("电量")))
+        assertFalse(reply.display("").waiting)
+        reply.onComplete("完成")
+        assertFalse(reply.display("").waiting)
     }
 
-    @Test fun aNewQuestionStopsOldLoadingDespiteLateToolCallbacks() {
-        val old = ReplyPresentation(showThinking = true)
-        old.onThinking("旧轮思考")
-        old.onCancel()
-        old.onDiscard()
-        old.onThinking("迟到的工具结果")
-        assertFalse(old.display("").waiting)
-        val next = ReplyPresentation(showThinking = true)
-        assertTrue(next.display("").waiting)
+    @Test fun hidingThinkingKeepsTheBodyAndToolTrail() {
+        val reply = presentation(showThinking = false)
+        reply.onThinking("不应出现")
+        reply.onToolRound("先查电量", listOf(call("电量")))
+        reply.onComplete("电量是 80%")
+        val display = reply.display("")
+        assertEquals("电量是 80%", display.text)
+        assertTrue(display.segments.none { it is ReplyPresentation.Segment.Thinking })
+        assertEquals(2, display.segments.size)
+    }
+
+    @Test fun eachThinkingBlockTogglesIndependently() {
+        var time = 0L
+        val reply = presentation(clock = { time })
+        reply.onThinking("第一轮")
+        time = 1_000L
+        reply.onToolRound("", listOf(call("工具")))
+        reply.onToolResults(listOf(AiClient.ToolResultInfo("tool", ok = true)))
+        time = 2_000L
+        reply.onThinking("第二轮")
+        reply.onComplete("答案")
+
+        val segments = reply.display("").segments
+        assertEquals(3, segments.size)
+        assertFalse((segments[0] as ReplyPresentation.Segment.Thinking).expanded)
+        assertFalse((segments[2] as ReplyPresentation.Segment.Thinking).expanded)
+
+        reply.toggleThinking(0)
+        assertTrue((reply.display("").segments[0] as ReplyPresentation.Segment.Thinking).expanded)
+        assertFalse((reply.display("").segments[2] as ReplyPresentation.Segment.Thinking).expanded)
     }
 }

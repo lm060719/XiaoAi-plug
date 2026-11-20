@@ -129,7 +129,7 @@ fun ToolsScreen(vm: ConfigViewModel, bottomInset: Dp, onBack: () -> Unit) {
         }
 
         // run_shell 安全策略:只在 run_shell 开着时才有意义,关了就不显示这块。
-        // 索引顺序必须和 SHELL_POLICY_KEYS 对齐(0=全开 1=仅只读 2=禁用)。
+        // 索引顺序必须和 SHELL_POLICY_KEYS 对齐(0=全开 1=仅只读 2=询问 3=禁用)。
         if (Tools.RUN_SHELL in enabledNames) {
             item { SmallTitle("run_shell 安全策略") }
             item {
@@ -194,11 +194,12 @@ fun ToolsScreen(vm: ConfigViewModel, bottomInset: Dp, onBack: () -> Unit) {
     }
 }
 
-// 三项一一对应,顺序即下拉索引。key 存进 config.shellPolicy(见 Tools.ShellPolicy.fromKey)。
-private val SHELL_POLICY_KEYS = listOf("full", "readonly", "disabled")
-private val SHELL_POLICY_LABELS = listOf("全开", "仅只读", "禁用")
+// 四项一一对应,顺序即下拉索引。key 存进 config.shellPolicy(见 Tools.ShellPolicy.fromKey)。
+private val SHELL_POLICY_KEYS = listOf("full", "readonly", "ask", "disabled")
+private val SHELL_POLICY_LABELS = listOf("全开", "仅只读", "询问", "禁用")
 private val SHELL_POLICY_SUMMARIES = listOf(
     "允许执行任意命令（写命令仍只在本模块接管本轮时才执行）",
     "只放行查询类命令，会改设备状态的一律拒绝（推荐）",
+    "每次执行 shell 命令前弹卡片，由你决定是否执行（毁灭性命令仍硬拦）",
     "完全禁用 run_shell，模型只能用专用工具"
 )

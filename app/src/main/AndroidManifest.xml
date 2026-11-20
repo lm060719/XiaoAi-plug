@@ -69,6 +69,14 @@
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.DeviceDefault.Dialog" />
 
+        <!-- 「询问」策略下由宿主进程拉起，确认是否执行 shell 命令；结果走签名权限广播。 -->
+        <activity
+            android:name=".island.ToolConfirmActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="执行命令确认"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog" />
+
         <service
             android:name=".auto.UiAutoService"
             android:exported="true"

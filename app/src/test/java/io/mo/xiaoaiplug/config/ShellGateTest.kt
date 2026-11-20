@@ -1,6 +1,8 @@
 package io.mo.xiaoaiplug.config
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -158,4 +160,13 @@ class ShellGateTest {
         "am force-stop com.foo",                    // 强杀应用不算毁灭
         "pm uninstall com.foo"                      // 卸载单个应用交给 readonly/full 判,不硬拦
     )
+
+    @Test
+    fun `询问策略只对非空 shell 命令生效`() {
+        assertEquals(Tools.ShellPolicy.ASK, Tools.ShellPolicy.fromKey("ask"))
+        assertTrue(Tools.needsShellConfirmation(Tools.RUN_SHELL, "echo hi", Tools.ShellPolicy.ASK))
+        assertFalse(Tools.needsShellConfirmation(Tools.RUN_SHELL, "", Tools.ShellPolicy.ASK))
+        assertFalse(Tools.needsShellConfirmation(Tools.RUN_SHELL, "echo hi", Tools.ShellPolicy.FULL))
+        assertFalse(Tools.needsShellConfirmation("device_status", "echo hi", Tools.ShellPolicy.ASK))
+    }
 }

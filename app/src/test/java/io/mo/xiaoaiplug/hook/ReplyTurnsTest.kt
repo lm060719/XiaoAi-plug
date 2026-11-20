@@ -49,6 +49,16 @@ class ReplyTurnsTest {
         assertFalse(turns.isCurrentDialog("rn-a"))
     }
 
+    @Test fun steeringBindsNewDialogWithoutChangingCurrentTurn() {
+        val first = turns.capture("a", "查电量", true)
+        turns.claim(first.key)
+        assertEquals(first.key, turns.attachDialogToCurrent("b")?.key)
+        assertTrue(turns.isCurrent(first.key))
+        assertEquals(first.key, turns.keyFor("b"))
+        assertEquals(first.key, turns.attachDialogToCurrent("c")?.key)
+        assertEquals(first.key, turns.keyFor("c"))
+    }
+
     @Test fun concurrentDuplicatesHaveOneIdentity() {
         val pool = Executors.newFixedThreadPool(4)
         try {

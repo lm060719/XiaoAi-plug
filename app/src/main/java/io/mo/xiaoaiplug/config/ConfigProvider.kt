@@ -38,7 +38,7 @@ object ConfigKeys {
 
     // 允许模型调用的工具名,逗号分隔。空串 = 全开。
     const val ENABLED_TOOLS = "enabled_tools"
-    // run_shell 安全策略:""/full / readonly / disabled(见 Tools.ShellPolicy)。空串 = full。
+    // run_shell 安全策略:""/full / readonly / ask / disabled(见 Tools.ShellPolicy)。空串 = full。
     const val SHELL_POLICY = "shell_policy"
     // 用 OpenAI 原生 function calling(带 tools 参数)。端点不支持时会自动降级到文本约定。
     const val USE_NATIVE_TOOLS = "use_native_tools"
@@ -54,10 +54,8 @@ object ConfigKeys {
     const val MAX_TOOL_ROUNDS = "max_tool_rounds"
     // 图像理解(截图给模型看)。默认关。
     const val VISION_ENABLED = "vision_enabled"
-    // 超级岛/焦点通知。默认开。
+    // 超级岛(HyperIsland 渲染)。默认开。
     const val ISLAND_ENABLED = "island_enabled"
-    // 用 HyperIsland 渲染超级岛。默认开。
-    const val HYPER_ISLAND_ENABLED = "hyper_island_enabled"
 
     // 白名单直通:问话命中这条正则就完全不接管(不起泵、不调模型、不替换),原生行为照旧
     const val SKIP_TAKEOVER_ENABLED = "skip_takeover_enabled"
@@ -76,7 +74,6 @@ object ConfigKeys {
         SPEAK_ANSWER, SHOW_THINKING, SPEAK_BRIEF, STREAM_SPEECH,
         ENABLED_TOOLS, SHELL_POLICY, USE_NATIVE_TOOLS, CONTEXT_ENABLED,
         CONTEXT_MAX_TURNS, CUSTOM_HEADERS, MAX_TOOL_ROUNDS, VISION_ENABLED, ISLAND_ENABLED,
-        HYPER_ISLAND_ENABLED,
         SKIP_TAKEOVER_ENABLED, SKIP_TAKEOVER_PATTERN,
         AUTO_FIX_ACCESSIBILITY,
         MCP_SERVERS

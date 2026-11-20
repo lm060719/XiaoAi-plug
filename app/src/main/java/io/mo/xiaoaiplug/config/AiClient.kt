@@ -42,6 +42,8 @@ object AiClient {
     private const val ANTHROPIC_VERSION = "2023-06-01"
     // Anthropic 必填。语音助手的答案都很短,4096 够用还留了工具循环的余量。
     private const val ANTHROPIC_MAX_TOKENS = 4096
+    // 点击工具执行块时展示的细节上限。日志里已有完整版本，界面只负责让人看清。
+    private const val MAX_TOOL_DETAIL = 4000
 
     // 一轮里模型可能要求调好几个工具。串行跑的话 3 个工具 × 各自 shell 开销就是好几秒,
     // 而它们之间没有依赖关系 —— 并行跑,一轮的耗时就是最慢那个工具的耗时。
@@ -53,10 +55,7 @@ object AiClient {
     // 早先这里写死了 `\{.*?\}`(只认 JSON),结果模型改用 XML 方言时匹配不上 →
     // parseToolCalls 返回空 → 被当成"最终答案" → 整段 XML 标记被念了出来
     // (真机上就是那句"一堆英文":<tool_call><parameter name="command">get_device_info…)。
-    // 现在先无差别捞出整块,再按内容判断方言。
-    private val TOOL_CALL_BLOCK =
-        Regex("<tool_call>(.*?)</tool_call>", RegexOption.DOT_MATCHES_ALL)
-
+    // 现在统一由 ToolMarkup 捞出整块,再按内容判断方言。
     // XML 方言:<name>run_shell</name><arguments><command>id</command></arguments>
     private val XML_NAME = Regex("<name>\\s*(.*?)\\s*</name>", RegexOption.DOT_MATCHES_ALL)
     private val XML_ARGS_BLOCK = Regex("<arguments>(.*?)</arguments>", RegexOption.DOT_MATCHES_ALL)
@@ -72,6 +71,9 @@ object AiClient {
 
     /** 一次工具调用:名字 + 参数 + 原生模式下的 id(回传时要对上)。 */
     private data class Call(val name: String, val args: JSONObject, val id: String?)
+
+    /** 一次工具执行:结果 + 耗时。 */
+    private data class ToolRun(val result: String, val durationMs: Long)
 
     /**
      * 「这轮没答上来」的软失败答案。
@@ -240,13 +242,18 @@ object AiClient {
      * 只服务「显示」—— TTS 仍是拿到全文后整串播。工具循环一份代码通吃:流式重组出来的
      * assistant message 和非流式版本**形状完全一致**,循环逻辑不用改。
      *
-     * 一轮到底是「工具决策」还是「最终答案」事先并不知道。策略是乐观推正文:
-     *  - [onDelta]  流式期间反复回调,text 是本轮到目前为止的累计正文(单调增长)。
-     *  - [onComplete] 本轮确认是最终答案,text 是**清理过标记**的定稿(不受节流影响,保证末帧落地)。
-     *  - [onDiscard]  本轮其实是工具调用(或空答案),之前推上屏的正文应撤回占位。
+     * 一条回复由多轮模型调用组成。按 harness 的分法,每轮只有三样东西:
+     *  - 思考(reasoning):纯推理,只进思考区,绝不触发工具;
+     *  - 正文(text):用户看到的内容,跨轮累积,不因工具调用被清空;
+     *  - 工具调用:正文里的步骤。本轮正文定稿后通过 [onToolRound] 登记,
+     *    执行完通过 [onToolResults] 回填状态,然后同一轮回复继续往下走。
      *
-     * 原生 function calling 的工具轮几乎不吐正文,所以 onDelta 基本不会为工具轮触发;
-     * 只有降级到文本约定时,工具轮的 `<tool_call>` 标记可能被推出来 —— 由显示端自行拦掉。
+     * 一轮到底是「工具步」还是「最终答案」事先并不知道。策略是乐观推正文:
+     *  - [onDelta]  流式期间反复回调,text 是本轮到目前为止的累计正文(单调增长)。
+     *  - [onToolRound] 本轮确认要调工具:把本轮正文定稿进回复,并登记工具步骤。
+     *  - [onToolResults] 工具执行完:回填步骤状态(成功/失败),正文继续。
+     *  - [onComplete] 本轮确认是最终答案,text 是**清理过标记**的定稿(不受节流影响,保证末帧落地)。
+     *  - [onDiscard] 本轮内容作废(空答案/无法解析的标记),撤回本轮尚未定稿的正文。
      */
     interface StreamSink {
         /** 本轮累计思考文本，与正文分开；不提供思考字段的模型不会触发。 */
@@ -254,13 +261,39 @@ object AiClient {
         fun onDelta(text: String)
         fun onComplete(text: String)
         fun onDiscard()
+
+        /**
+         * 本轮是工具步。[text] 是本轮正文定稿(已去掉工具标记,可能为空);
+         * [calls] 是本轮要执行的工具,按模型给出的顺序。
+         */
+        fun onToolRound(text: String, calls: List<ToolCallInfo>) {}
+
+        /** 工具执行结束,按 [onToolRound] 的顺序回填结果。 */
+        fun onToolResults(results: List<ToolResultInfo>) {}
     }
+
+    /** 正文里一个工具步骤的展示信息；label 是一句话，detail 是实际执行的命令/参数。 */
+    data class ToolCallInfo(
+        val name: String,
+        val label: String,
+        val detail: String = ""
+    )
+
+    /** 工具步骤的执行结果；output 是完整输出（有上限），detail 是失败时的一句话原因。 */
+    data class ToolResultInfo(
+        val name: String,
+        val ok: Boolean,
+        val detail: String = "",
+        val output: String = "",
+        val durationMs: Long = 0
+    )
 
     /**
      * @param history 之前几轮的问答(由旧到新),拼在本轮提问前面当上下文。见 [ChatHistory]。
      * @param allowMutating 每次工具执行时求值:本轮是否确实由我们接管。
      *   false 时动作类工具(launch_app / set_setting / …)被拒绝执行。
      *   见 Tools.Spec.mutating 上的事故说明。
+     * @param confirmShell 「询问」策略下的确认回调；命令需要用户当场允许时返回 true。
      */
     fun chat(
         config: AiConfig,
@@ -270,6 +303,7 @@ object AiClient {
         sink: StreamSink? = null,
         shouldStop: () -> Boolean = { false },
         nextSupplement: () -> String? = { null },
+        confirmShell: (String) -> Boolean = { false },
         allowMutating: () -> Boolean = { true }
     ): String {
         // 包一层只为埋点:chatInternal 有三个 return 点,逐个改容易漏。
@@ -291,7 +325,7 @@ object AiClient {
         return try {
             val answer = chatInternal(
                 config, userText, ctx, history, recordingSink,
-                shouldStop, nextSupplement, allowMutating, steps, thinking
+                shouldStop, nextSupplement, confirmShell, allowMutating, steps, thinking
             )
             LogClient.chat(
                 ctx, userText, answer, config.effectiveModel,
@@ -324,6 +358,7 @@ object AiClient {
         sink: StreamSink?,
         shouldStop: () -> Boolean,
         nextSupplement: () -> String?,
+        confirmShell: (String) -> Boolean,
         allowMutating: () -> Boolean,
         steps: MutableList<Pair<String, Long>>,
         thinking: ThinkingTrace
@@ -440,6 +475,19 @@ object AiClient {
                 return clean
             }
             if (calls.isEmpty()) {
+                // 模型刚给出最终答案时，用户可能刚好发了引导。把这条答案作为 assistant 消息
+                // 放回上下文，再补一条用户要求，让模型按引导修订，而不是把引导丢掉。
+                val lateSteer = nextSupplement()?.takeIf { it.isNotBlank() }
+                if (lateSteer != null && iter < maxRounds - 1) {
+                    Log.i(TAG, "late steer while finalizing, revising: $lateSteer")
+                    NativeIsland.status("正在按引导调整…")
+                    sink?.onDiscard()
+                    messages.put(reply)
+                    messages.put(
+                        JSONObject().put("role", "user").put("content", "【用户补充要求】$lateSteer")
+                    )
+                    continue
+                }
                 // 没有工具调用 = 最终答案。但要防一种情况:内容里**确实有**工具标记,
                 // 只是方言我们还不认识 —— 那 stripToolTags 之后会所剩无几,
                 // 与其把残渣(或空串)当答案念出去,不如明说这轮没答上来。
@@ -455,19 +503,25 @@ object AiClient {
                 return clean
             }
 
-            // 这轮是工具调用,不是给用户看的答案。流式期间乐观推的正文(文本约定下可能是
-            // <tool_call> 残渣)在这里撤回,卡片回到「思考中」等下一轮真答案。
-            sink?.onDiscard()
+            // 这轮是工具步，不是「思考」：本轮的正文（例如「我先查一下」）属于这条回复，
+            // 定稿进正文；工具调用作为正文里的步骤登记，执行状态也写回正文。
+            // 思考区只保留 reasoning，不参与任何工具执行。
+            sink?.onToolRound(stripToolTags(content), calls.map { toolCallInfo(it, specs) })
 
             // 原样回填 assistant 这一轮(原生模式要带上 tool_calls,否则模型对不上号)
             messages.put(reply)
 
             val toolAt = System.currentTimeMillis()
-            val results = runCallsParallel(calls, ctx, iter, allowMutating, config.effectiveShellPolicy, config.mcpServers)
+            val runs = runCallsParallel(
+                calls, ctx, iter, allowMutating, config.effectiveShellPolicy,
+                config.mcpServers, confirmShell
+            )
             steps.add(
                 (if (calls.size == 1) "工具" else "工具×${calls.size}")
                         to System.currentTimeMillis() - toolAt
             )
+            val results = runs.map { it.result }
+            sink?.onToolResults(calls.zip(runs).map { (call, run) -> toolResultInfo(call, run) })
             if (results.any { it.startsWith(Tools.MUTATING_BLOCKED) }) actionBlocked = true
             // 超级岛:第 3 轮工具之后才开始显示百分比,前两轮保持"正在理解你的问题…"
             NativeIsland.progress(iter + 1, maxRounds)
@@ -526,25 +580,33 @@ object AiClient {
         return CAPPED_ANSWER
     }
 
-    /** 并行执行本轮所有工具,返回与 calls 同序的结果。 */
+    /** 并行执行本轮所有工具,返回与 calls 同序的结果和耗时。 */
     private fun runCallsParallel(
         calls: List<Call>, ctx: Context?, iter: Int, allowMutating: () -> Boolean,
         shellPolicy: Tools.ShellPolicy,
-        mcpServers: List<McpServerConfig> = emptyList()
-    ): List<String> {
+        mcpServers: List<McpServerConfig> = emptyList(),
+        confirmShell: (String) -> Boolean = { false }
+    ): List<ToolRun> {
         if (calls.size == 1) {
             val c = calls[0]
             val t0 = System.currentTimeMillis()
-            val r = Tools.execute(c.name, c.args, ctx, allowMutating(), shellPolicy, mcpServers)
-            logCall(iter, c, t0, r, ctx)
-            return listOf(r)
+            val r = Tools.execute(
+                c.name, c.args, ctx, allowMutating(), shellPolicy, mcpServers, confirmShell
+            )
+            val took = System.currentTimeMillis() - t0
+            logCall(iter, c, took, r, ctx)
+            return listOf(ToolRun(r, took))
         }
-        val futures = calls.map { c ->
-            val t0 = System.currentTimeMillis()
-            toolPool.submit<String> {
-                val r = Tools.execute(c.name, c.args, ctx, allowMutating(), shellPolicy, mcpServers)
-                logCall(iter, c, t0, r, ctx)
-                r
+        val starts = LongArray(calls.size) { System.currentTimeMillis() }
+        val futures = calls.mapIndexed { index, c ->
+            val t0 = starts[index]
+            toolPool.submit<ToolRun> {
+                val r = Tools.execute(
+                    c.name, c.args, ctx, allowMutating(), shellPolicy, mcpServers, confirmShell
+                )
+                val took = System.currentTimeMillis() - t0
+                logCall(iter, c, took, r, ctx)
+                ToolRun(r, took)
             }
         }
         return futures.mapIndexed { i, f ->
@@ -553,22 +615,26 @@ object AiClient {
             } catch (t: Throwable) {
                 val msg = "error: 工具 ${calls[i].name} 执行失败: $t"
                 LogClient.error(ctx, "工具超时/失败: ${calls[i].name}", msg)
-                msg
+                ToolRun(msg, (System.currentTimeMillis() - starts[i]).coerceAtLeast(0))
             }
         }
     }
 
     // 这个循环最多能烧 6 轮 × (模型往返 + 工具耗时),真机上见过整整 30 秒
     // 最后还是"未得到最终答案"。不打日志的话它就是个黑盒,只能干瞪眼。
-    private fun logCall(iter: Int, c: Call, startedAt: Long, result: String, ctx: Context?) {
-        val took = System.currentTimeMillis() - startedAt
+    private fun logCall(iter: Int, c: Call, tookMs: Long, result: String, ctx: Context?) {
         Log.i(TAG, "tool iter=$iter name=${c.name} args=${c.args} " +
-                "took=${took}ms result=${result.take(120)}")
+                "took=${tookMs}ms result=${result.take(120)}")
         // 落盘一份,好让手机不在电脑边上时也能事后翻。写入是 fire-and-forget 的。
-        LogClient.tool(ctx, c.name, c.args.toString(), result, took)
+        LogClient.tool(ctx, c.name, c.args.toString(), result, tookMs)
     }
 
-    /** 先看原生 tool_calls,没有再回退去正文里捞文本约定。 */
+    /**
+     * 先看原生 tool_calls,没有再回退去正文里捞文本约定。
+     *
+     * [content] 只来自 assistant 的正文(见 [AiResponseText.answer])—— thinking /
+     * reasoning_content 永远不参与工具提取,所以思考里写了什么都不会被执行。
+     */
     private fun extractCalls(reply: JSONObject, content: String): List<Call> {
         val native = reply.optJSONArray("tool_calls")
         if (native != null && native.length() > 0) {
@@ -589,6 +655,70 @@ object AiClient {
             if (out.isNotEmpty()) return out
         }
         return parseToolCalls(content)
+    }
+
+    /** 给正文显示用的工具步骤：一句短标题 + 实际执行的命令/参数。 */
+    private fun toolCallInfo(call: Call, specs: List<Tools.Spec>): ToolCallInfo {
+        val raw = specs.firstOrNull { it.name == call.name }?.description?.trim().orEmpty()
+        val concise = when {
+            raw.isBlank() -> call.name
+            call.name.startsWith("mcp_") -> raw
+            else -> raw
+                .substringBefore('：')
+                .substringBefore('，')
+                .substringBefore(',')
+                .substringBefore('（')
+                .substringBefore('(')
+                .trim()
+                .trimEnd('。', '，', ',', '.')
+                .ifBlank { raw }
+        }
+        return ToolCallInfo(
+            name = call.name,
+            label = if (concise.length > 24) concise.take(23) + "…" else concise,
+            detail = callDetail(call)
+        )
+    }
+
+    /**
+     * 点击工具块后展示的「执行的代码」。run_shell 直接给命令；
+     * 其它工具给格式化后的参数 JSON，方便核对它到底传了什么。
+     */
+    private fun callDetail(call: Call): String {
+        if (call.name == Tools.RUN_SHELL) {
+            val command = call.args.optString("command")
+                .ifBlank { call.args.optString("cmd") }
+                .trim()
+            if (command.isNotEmpty()) return command.take(MAX_TOOL_DETAIL)
+        }
+        if (call.args.length() == 0) return ""
+        val text = try {
+            call.args.toString(2)
+        } catch (_: Throwable) {
+            call.args.toString()
+        }
+        return text.take(MAX_TOOL_DETAIL)
+    }
+
+    /** 工具步骤结果：完整输出（截断上限）+ 耗时 + 失败时的一句话原因。 */
+    private fun toolResultInfo(call: Call, run: ToolRun): ToolResultInfo {
+        val trimmed = run.result.trim()
+        val failed = trimmed.startsWith("error:", ignoreCase = true)
+        val detail = if (failed) {
+            trimmed.substring(6).trim().lineSequence().firstOrNull().orEmpty().take(80)
+        } else ""
+        val output = if (run.result.length > MAX_TOOL_DETAIL) {
+            run.result.take(MAX_TOOL_DETAIL) + "\n…（输出过长，已截断）"
+        } else {
+            run.result
+        }
+        return ToolResultInfo(
+            name = call.name,
+            ok = !failed,
+            detail = detail,
+            output = output,
+            durationMs = run.durationMs
+        )
     }
 
     /**
@@ -997,8 +1127,7 @@ object AiClient {
     // 解析所有 <tool_call>,返回调用列表。JSON 和 XML 两种方言都认。
     private fun parseToolCalls(content: String): List<Call> {
         val out = ArrayList<Call>()
-        for (mr in TOOL_CALL_BLOCK.findAll(content)) {
-            val body = mr.groupValues[1].trim()
+        for (body in ToolMarkup.blocks(content)) {
             val parsed = if (body.startsWith("{")) parseJsonCall(body) else parseXmlCall(body)
             if (parsed != null) out.add(parsed)
         }
@@ -1047,13 +1176,5 @@ object AiClient {
     // 去掉最终答案里残留的工具标记。这是最后一道闸:不管模型用哪种方言、
     // 也不管解析有没有成功,这些标记都绝不能流到卡片和 TTS 上。
     // (真机事故:XML 方言没被识别,整段 <tool_call><parameter name=…> 被当答案念了出来。)
-    private fun stripToolTags(content: String): String {
-        var s = content
-            .replace(TOOL_CALL_BLOCK, "")
-            .replace(Regex("<tool_response>.*?</tool_response>", RegexOption.DOT_MATCHES_ALL), "")
-        // 闭合标签缺失(截断/流式没收尾)时上面的成对匹配会漏,这里把残留的开标签及其后内容也切掉
-        s = s.replace(Regex("<tool_call>.*", RegexOption.DOT_MATCHES_ALL), "")
-        s = s.replace(Regex("</?(tool_call|tool_response|arguments|parameter|name)[^>]*>"), "")
-        return s.trim()
-    }
+    private fun stripToolTags(content: String): String = ToolMarkup.strip(content)
 }

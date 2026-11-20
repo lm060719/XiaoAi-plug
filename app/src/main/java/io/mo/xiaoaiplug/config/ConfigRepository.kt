@@ -147,7 +147,6 @@ class ConfigRepository private constructor(context: Context) {
         autoFixAccessibility = false,
         mcpServersRaw = "",
         visionEnabled = false,
-        islandEnabled = true,
-        hyperIslandEnabled = true
+        islandEnabled = true
     )
 }

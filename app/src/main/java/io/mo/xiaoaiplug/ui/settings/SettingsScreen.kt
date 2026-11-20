@@ -1,7 +1,9 @@
 package io.mo.xiaoaiplug.ui.settings
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -23,6 +25,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.mo.xiaoaiplug.ui.ConfigViewModel
 import io.mo.xiaoaiplug.ui.ManualCheck
 import io.mo.xiaoaiplug.ui.UpdateViewModel
+import io.mo.xiaoaiplug.island.NativeIsland
 import io.mo.xiaoaiplug.ui.nav.CardContentPadding
 import io.mo.xiaoaiplug.ui.nav.PageScaffold
 import io.mo.xiaoaiplug.ui.theme.AccentColor
@@ -33,6 +36,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.remember
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.basic.TabRowDefaults
@@ -82,14 +87,30 @@ fun SettingsScreen(
                     checked = config.islandEnabled,
                     onCheckedChange = { on -> vm.update { it.copy(islandEnabled = on) } },
                     title = "回答时显示超级岛",
-                    summary = "在 HyperOS 超级岛/焦点通知里显示任务进度，点岛回到小爱"
+                    summary = "由 HyperIsland 绘制，可展开停止或引导"
                 )
-                SwitchPreference(
-                    checked = config.hyperIslandEnabled,
-                    onCheckedChange = { on -> vm.update { it.copy(hyperIslandEnabled = on) } },
-                    title = "使用 HyperIsland 渲染",
-                    summary = "样式更好；需在 LSPosed 里把本模块作用域勾选 com.android.systemui。关闭后退回宿主焦点通知"
-                )
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                    Button(
+                        onClick = {
+                            val ok = NativeIsland.begin(
+                                context,
+                                title = "小爱正在执行",
+                                content = "超级岛预览：展开后可停止或引导",
+                                onStop = {},
+                                onSupplement = {}
+                            )
+                            Toast.makeText(
+                                context,
+                                if (ok) "已发送到 HyperIsland" else "HyperIsland 不可用",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        colors = ButtonDefaults.buttonColorsPrimary(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("预览超级岛")
+                    }
+                }
             }
         }
         item { SmallTitle("外观") }

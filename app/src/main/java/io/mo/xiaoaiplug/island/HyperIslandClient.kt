@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
 import android.util.Log
+import android.widget.RemoteViews
 
 /**
  * 借助 HyperIsland（io.github.hyperisland）的岛分发 API 上岛。
@@ -39,7 +40,8 @@ object HyperIslandClient {
         title: String,
         content: String,
         ongoing: Boolean,
-        actions: List<Notification.Action>
+        actions: List<Notification.Action>,
+        expand: RemoteViews? = null
     ): Boolean {
         if (!available(context)) return false
         val icon = try {
@@ -75,12 +77,16 @@ object HyperIslandClient {
             putString("focusTitle", title)
             putString("focusContent", content)
             putParcelable("contentIntent", HostLauncher.pendingIntent(context))
+            // 必须给展开视图：只发文字时 HyperIsland 会退回旧版模板，岛不能展开。
+            if (expand != null) putParcelable("focusIslandExpandRemoteViews", expand)
             if (actionArray.isNotEmpty()) putParcelableArray("actions", actionArray)
         }
         val intent = Intent(ACTION_SHOW)
             .setPackage(IslandIntents.SYSTEMUI_PACKAGE)
             .putExtras(bundle)
-        return send(context, intent)
+        val ok = send(context, intent)
+        Log.i(TAG, "hyper island post: $title / $content expand=${expand != null} ok=$ok")
+        return ok
     }
 
     fun cancel(context: Context) {

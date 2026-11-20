@@ -219,7 +219,7 @@ object IslandTemplates {
 
     /**
      * 宿主的焦点通知/岛按 `miui.focus.action_N` 去 `miui.focus.actions` 里找对应的
-     * Notification.Action；1=停止，2=补充。两个 action 的 PendingIntent 由 NativeIsland 提供。
+     * Notification.Action；1=停止，2=引导。两个 action 的 PendingIntent 由 NativeIsland 提供。
      */
     fun actionsJson(stop: Boolean, supplement: Boolean): JSONArray {
         val actions = JSONArray()
@@ -233,7 +233,7 @@ object IslandTemplates {
             JSONObject()
                 .put("action", "miui.focus.action_2")
                 .put("type", 0)
-                .put("actionTitle", "补充")
+                .put("actionTitle", "引导")
         )
         return actions
     }

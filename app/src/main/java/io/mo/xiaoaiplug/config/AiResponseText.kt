@@ -39,7 +39,10 @@ internal data class AiResponseText(val answer: String, val thinking: String) {
                 rest.substring(tag.length, end).takeIf { it.isNotBlank() }?.let(thoughts::add)
                 rest = rest.substring(end + close.length).trimStart()
             }
-            return AiResponseText(rest, thoughts.joinToString("\n\n"))
+            // 思考区只放推理：模型偶尔会把 <tool_call> 写进思考里，那不算正文动作，
+            // 既不执行也不显示成调用标记。
+            val thoughtText = thoughts.joinToString("\n\n").let(ToolMarkup::stripFromThinking)
+            return AiResponseText(rest, thoughtText)
         }
 
         /** 保留完整内容块以便工具循环原样回传 thinking/signature/redacted_thinking。 */

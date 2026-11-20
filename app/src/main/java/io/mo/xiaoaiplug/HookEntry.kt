@@ -9,9 +9,11 @@ import io.mo.xiaoaiplug.config.AiClient
 import io.mo.xiaoaiplug.island.HostIslandBridge
 import io.mo.xiaoaiplug.island.IslandTaskControl
 import io.mo.xiaoaiplug.island.NativeIsland
+import io.mo.xiaoaiplug.island.ToolConfirmBridge
 import io.mo.xiaoaiplug.config.AiConfig
 import io.mo.xiaoaiplug.config.ChatHistory
 import io.mo.xiaoaiplug.config.ConfigClient
+import io.mo.xiaoaiplug.config.ToolMarkup
 import io.mo.xiaoaiplug.hook.SettingsHook
 import io.mo.xiaoaiplug.hook.ReplyTurns
 import io.mo.xiaoaiplug.hook.BriefSpeech
@@ -245,6 +247,9 @@ class HookEntry : IXposedHookLoadPackage {
      */
     @Volatile private var lastAsrText: String = ""
     @Volatile private var lastAsrTime: Long = 0L
+
+    /** ASR 刚把一条说话当引导注入后，紧接着的 setQueryInfo 改写不要重复注入。 */
+    @Volatile private var steerGuardUntil: Long = 0L
 
     @Volatile private var targetClassLoader: ClassLoader? = null
 
@@ -606,6 +611,29 @@ class HookEntry : IXposedHookLoadPackage {
 
                         // 以 dialogId 区分新一轮，不能把“几点”“停止”等短指令当成尾音吞掉。
                         if (dialogId.isBlank()) return
+
+                        // 正在执行的任务收到新说话：作为引导注入，不另起一轮。
+                        val steeringConfig = config ?: lastConfig
+                        val activeKey = IslandTaskControl.runningKey()
+                        val activeTurn = replyTurns.ownedCurrent()
+                        val knownKey = replyTurns.keyFor(dialogId)
+                        val steering = activeKey != null && activeTurn != null &&
+                            replyTurns.isCurrent(activeKey) &&
+                            (
+                                knownKey == null ||
+                                    (knownKey == activeKey && text.trim() != activeTurn.text.trim())
+                                ) &&
+                            steeringConfig != null && steeringConfig.enabled && steeringConfig.isUsable
+                        if (steering && steerActiveTask(activeKey, dialogId, text)) {
+                            lastQueryText = text
+                            lastQueryTime = System.currentTimeMillis()
+                            lastAsrText = text
+                            lastAsrTime = lastQueryTime
+                            lastDialogId = dialogId
+                            steerGuardUntil = lastQueryTime + 3_000L
+                            return
+                        }
+
                         val wasOurs = replyTurns.ownsCurrent()
                         val previousKey = replyTurns.keyFor(lastDialogId)
                         val turn = replyTurns.capture(dialogId, text, asr = true)
@@ -1633,14 +1661,22 @@ class HookEntry : IXposedHookLoadPackage {
                 ?: activeReplyPresentation?.takeIf { it.first == replyCards.keyFor(card) }?.second
                     ?.also { cardPresentations[card] = it }
             if (presentation == null) {
-                ReplyTextRenderer.render(tv, ReplyPresentation.Display(text)) {}
+                ReplyTextRenderer.render(
+                    tv, ReplyPresentation.Display(text),
+                    onToggleThinking = {}, onToggleTool = {}
+                )
             } else {
-                ReplyTextRenderer.render(tv, presentation.display("")) {
-                    // 点击只更新这张卡片；不受当前轮判断或流式节流影响。
-                    presentation.toggleThinking()
-                    val updated = presentation.text("")
-                    forceShowToastViewHolder(card, updated)
-                }
+                ReplyTextRenderer.render(
+                    tv, presentation.display(""),
+                    onToggleThinking = { index ->
+                        presentation.toggleThinking(index)
+                        forceShowToastViewHolder(card, presentation.text(""))
+                    },
+                    onToggleTool = { index ->
+                        presentation.toggleTool(index)
+                        forceShowToastViewHolder(card, presentation.text(""))
+                    }
+                )
             }
             Log.i(TAG, "forceShow: card@${System.identityHashCode(card)} tv set," +
                     " vis=${tv.visibility} h=${tv.height} parentVis=${(tv.parent as? android.view.View)?.visibility}")
@@ -1812,6 +1848,23 @@ class HookEntry : IXposedHookLoadPackage {
 
                     val ctx = currentApplicationContext()
                     val config = readHookConfig(ctx)
+
+                    // 执行中的新输入（打字 / 新 dialog）：直接注入当前任务，不另起一轮。
+                    val steeringConfig = config ?: lastConfig
+                    val activeKey = IslandTaskControl.runningKey()
+                    if (activeKey != null &&
+                        System.currentTimeMillis() > steerGuardUntil &&
+                        replyTurns.keyFor(dialogId) == null &&
+                        replyTurns.isCurrent(activeKey) &&
+                        steeringConfig != null && steeringConfig.enabled && steeringConfig.isUsable &&
+                        steerActiveTask(activeKey, dialogId, queryText)
+                    ) {
+                        lastQueryText = queryText
+                        lastQueryTime = System.currentTimeMillis()
+                        lastDialogId = dialogId
+                        if (config != null) lastConfig = config
+                        return
+                    }
 
                     // 只有新的交互才停旧播报；同 id 的 ASR 改写保留原轮身份。
                     val wasOurs = replyTurns.ownsCurrent()
@@ -2520,6 +2573,8 @@ class HookEntry : IXposedHookLoadPackage {
         pushStreamingText(key, presentation.text(""))
         return object : AiClient.StreamSink {
             private var lastRenderAt = 0L
+            private var pendingToolLabels: List<String> = emptyList()
+            private var answerNoted = false
 
             private fun render(force: Boolean = false) {
                 if (!replyTurns.isCurrent(key)) return
@@ -2530,6 +2585,8 @@ class HookEntry : IXposedHookLoadPackage {
             }
 
             override fun onThinking(text: String) {
+                NativeIsland.status("正在思考…")
+                answerNoted = false
                 if (!showThinking) return
                 presentation.onThinking(text)
                 render()
@@ -2537,10 +2594,38 @@ class HookEntry : IXposedHookLoadPackage {
             override fun onDelta(text: String) {
                 // 边生成边播报:整句一出来就交出去(切句器自己会停在工具标记前)
                 speech?.let { it.speak(it.chunker.onDelta(text, canStreamSpeak(key))) }
-                // 工具标记不进正文；即使节流跳帧，也保留最新状态供迟到的卡片读取。
-                if (text.isBlank() || text.contains("<tool_call")) return
-                presentation.onAnswer(text)
+                // 工具标记不进正文；流式残片(如 <tool_c…)也先压住，别闪一下再消失。
+                val visible = ToolMarkup.visibleStream(text)
+                if (visible.isBlank()) return
+                if (!answerNoted) {
+                    answerNoted = true
+                    NativeIsland.status("正在整理答案…")
+                }
+                presentation.onAnswer(visible)
                 render()
+            }
+            override fun onToolRound(text: String, calls: List<AiClient.ToolCallInfo>) {
+                // 本轮正文归属这条回复；工具步骤写在正文里。播报切句先收口，等最终答案再念。
+                pendingToolLabels = calls.map { it.label }
+                answerNoted = false
+                NativeIsland.status(
+                    if (pendingToolLabels.isEmpty()) "正在处理…"
+                    else "执行工具：${pendingToolLabels.joinToString("、")}"
+                )
+                speech?.chunker?.onDiscard()
+                presentation.onToolRound(text, calls)
+                render(force = true)
+            }
+            override fun onToolResults(results: List<AiClient.ToolResultInfo>) {
+                val summary = results.mapIndexed { index, result ->
+                    (if (result.ok) "✓ " else "✗ ") +
+                        (pendingToolLabels.getOrNull(index) ?: result.name)
+                }.joinToString("、")
+                if (summary.isNotBlank()) NativeIsland.status("工具结果：$summary")
+                pendingToolLabels = emptyList()
+                answerNoted = false
+                presentation.onToolResults(results)
+                render(force = true)
             }
             override fun onComplete(text: String) {
                 // 只交整句;最后半句和收流在 speakAnswer 里做(失败的轮次走不到这里)
@@ -2550,6 +2635,7 @@ class HookEntry : IXposedHookLoadPackage {
             }
             override fun onDiscard() {
                 speech?.chunker?.onDiscard()
+                NativeIsland.status("继续处理…")
                 presentation.onDiscard()
                 render(force = true)
             }
@@ -2588,6 +2674,27 @@ class HookEntry : IXposedHookLoadPackage {
         if (replyTurns.tryStart(key)) startAiCall(key, queryText, config)
     }
 
+    /**
+     * 执行中收到新的说话/输入：作为引导注入当前 AI 任务，而不是另起一轮。
+     *
+     * - 新的 dialogId 绑到当前轮，后续 setQueryInfo / 输出回调仍归到正在跑的任务；
+     * - 不取消当前卡片和 TTS，原任务的轨迹继续显示；
+     * - 文本进入 IslandTaskControl 的补充队列，AiClient 在下一轮开始时注入给模型。
+     */
+    private fun steerActiveTask(activeKey: String, dialogId: String, text: String): Boolean {
+        if (!IslandTaskControl.supplement(activeKey, text)) return false
+        replyTurns.attachDialogToCurrent(dialogId) ?: return false
+        utteranceDialogs.computeIfAbsent(activeKey) { ConcurrentHashMap.newKeySet() }.add(dialogId)
+        val s = session(dialogId)
+        s.takenOver = true
+        s.pendingViewAnswer = true
+        markHistoryPending(dialogId)
+        startMutePump(dialogId)
+        NativeIsland.status("已收到引导：$text")
+        Log.i(TAG, "steer active task key=$activeKey dialogId=$dialogId text=$text")
+        return true
+    }
+
     private fun startAiCall(key: String, queryText: String, config: AiConfig) {
         Thread {
             try {
@@ -2605,7 +2712,6 @@ class HookEntry : IXposedHookLoadPackage {
                 IslandTaskControl.start(key, Thread.currentThread())
                 val islandCtx = currentApplicationContext()
                 NativeIsland.applyEnabled(config.islandEnabled)
-                NativeIsland.applyHyperEnabled(config.hyperIslandEnabled)
                 if (config.islandEnabled && islandCtx != null) {
                     NativeIsland.begin(
                         islandCtx,
@@ -2624,7 +2730,10 @@ class HookEntry : IXposedHookLoadPackage {
                 val answer = AiClient.chat(
                     config, queryText, currentApplicationContext(), history, streamSinkFor(key, config),
                     shouldStop = { IslandTaskControl.isCancelled(key) },
-                    nextSupplement = { IslandTaskControl.takeSupplement(key) }
+                    nextSupplement = { IslandTaskControl.takeSupplement(key) },
+                    confirmShell = { command ->
+                        ToolConfirmBridge.ask(islandCtx ?: currentApplicationContext(), command)
+                    }
                 ) {
                     replyTurns.isCurrent(key) && utteranceDialogs[key].orEmpty().any { isOurs(it) }
                 }

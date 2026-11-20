@@ -42,9 +42,17 @@ object IslandTaskControl {
 
     fun isCancelled(key: String): Boolean = cancelled.contains(key)
 
-    /** 返回 false = 当前没有在跑的任务或文本为空。 */
+    /**
+     * 当前真正在跑的 AI 任务。线程已死或已取消都返回 null，避免把新说话注入一个收尾中的任务。
+     */
+    fun runningKey(): String? = currentKey?.takeIf { key ->
+        key !in cancelled && threads[key]?.isAlive != false
+    }
+
+    /** 返回 false = 当前没有在跑的任务、任务已取消，或文本为空。 */
     fun supplement(key: String? = currentKey, text: String): Boolean {
         val k = key ?: return false
+        if (k != currentKey || k in cancelled) return false
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
         supplements.getOrPut(k) { ConcurrentLinkedQueue() }.add(trimmed)

@@ -12,9 +12,9 @@ import android.widget.LinearLayout
 import android.widget.Toast
 
 /**
- * 岛上的「补充」按钮/通知回复打开的紧凑输入框。
+ * 岛上的「引导」按钮/通知回复打开的紧凑输入框。
  *
- * HyperIsland 的岛 action 只支持按钮，不支持内嵌文本输入；所以这里用一个小对话框收补充要求，
+ * HyperIsland 的岛 action 只支持按钮，不支持内嵌文本输入；所以这里用一个小对话框收引导要求，
  * 再通过带签名权限的广播交给正在跑步的宿主进程。
  */
 class IslandSupplementActivity : Activity() {
@@ -27,12 +27,12 @@ class IslandSupplementActivity : Activity() {
             submit(remote)
             return
         }
-        setTitle("补充要求")
+        setTitle("引导要求")
         val density = resources.displayMetrics.density
         val pad = (20 * density).toInt()
 
         val input = EditText(this).apply {
-            hint = "告诉小爱要补充或改变什么…"
+            hint = "告诉小爱要怎么调整…"
             minLines = 2
             setSingleLine(false)
         }
@@ -69,11 +69,14 @@ class IslandSupplementActivity : Activity() {
     }
 
     private fun submit(text: String) {
-        val intent = Intent(IslandIntents.ACTION_SUPPLEMENT_TEXT)
-            .setPackage(IslandIntents.HOST_PACKAGE)
-            .putExtra(IslandIntents.KEY_SUPPLEMENT, text)
-        sendBroadcast(intent)
-        Toast.makeText(this, "已发送补充", Toast.LENGTH_SHORT).show()
+        // 宿主进程接收正在跑的任务引导；本模块进程接收设置页的「预览超级岛」。
+        for (pkg in listOf(IslandIntents.HOST_PACKAGE, IslandIntents.SELF_PACKAGE)) {
+            val intent = Intent(IslandIntents.ACTION_SUPPLEMENT_TEXT)
+                .setPackage(pkg)
+                .putExtra(IslandIntents.KEY_SUPPLEMENT, text)
+            sendBroadcast(intent)
+        }
+        Toast.makeText(this, "已发送引导", Toast.LENGTH_SHORT).show()
         finish()
     }
 }

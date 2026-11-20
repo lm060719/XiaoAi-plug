@@ -44,4 +44,16 @@ internal class ReplyTurns(private val now: () -> Long) {
         val turn = dialogs[dialogId] ?: current?.takeIf { it.owned }?.also { dialogs[dialogId] = it }
         return turn?.key
     }
+
+    /**
+     * 执行中收到新说话：把它绑到当前轮，但不创建新轮、不改 current。
+     * 这样后续 setQueryInfo / 输出回调仍然归到正在跑的任务上。
+     */
+    @Synchronized
+    fun attachDialogToCurrent(dialogId: String): Turn? {
+        val turn = current ?: return null
+        dialogs[dialogId] = turn
+        if (dialogs.size > 256) dialogs.remove(dialogs.keys.first())
+        return turn
+    }
 }

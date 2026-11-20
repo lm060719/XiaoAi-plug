@@ -33,7 +33,7 @@ data class AiConfig(
     val speakAnswer: Boolean,
     // 允许模型调用的工具,逗号分隔;空串 = 全开
     val enabledTools: String = "",
-    // run_shell 安全策略:full(默认/旧存档) / readonly(只放行只读命令) / disabled(整体禁用)。
+    // run_shell 安全策略:full(默认/旧存档) / readonly(只放行只读命令) / ask(每条命令先询问) / disabled(整体禁用)。
     // 见 Tools.ShellPolicy。毁灭性命令(格式化/删分区/刷机…)在任何档下都硬拦。
     val shellPolicy: String = "",
     // 原生 function calling(默认开,端点不支持会自动降级)
@@ -68,10 +68,8 @@ data class AiConfig(
     val maxToolRounds: Int = DEFAULT_MAX_TOOL_ROUNDS,
     // 图像理解:允许模型截图看屏幕。默认关。
     val visionEnabled: Boolean = false,
-    // 超级岛/焦点通知:回答时在岛里显示任务进度。默认开。
-    val islandEnabled: Boolean = true,
-    // 用 HyperIsland 模块渲染超级岛。默认开;没装/关掉时退回宿主焦点通知。
-    val hyperIslandEnabled: Boolean = true
+    // 超级岛：回答时在岛里显示任务进度。只通过 HyperIsland 上岛，没装就不显示。
+    val islandEnabled: Boolean = true
 ) {
     /** 解析后的 MCP 服务配置列表 */
     val mcpServers: List<McpServerConfig> get() = McpServerConfig.parseList(mcpServersRaw)
@@ -189,9 +187,6 @@ object ConfigClient {
             visionEnabled = result?.getString(ConfigKeys.VISION_ENABLED) == "true",
             islandEnabled = result?.getString(ConfigKeys.ISLAND_ENABLED).let {
                 it.isNullOrEmpty() || it == "true"
-            },
-            hyperIslandEnabled = result?.getString(ConfigKeys.HYPER_ISLAND_ENABLED).let {
-                it.isNullOrEmpty() || it == "true"
             }
         )
     }
@@ -226,7 +221,6 @@ object ConfigClient {
             putString(ConfigKeys.MAX_TOOL_ROUNDS, config.maxToolRounds.toString())
             putString(ConfigKeys.VISION_ENABLED, config.visionEnabled.toString())
             putString(ConfigKeys.ISLAND_ENABLED, config.islandEnabled.toString())
-            putString(ConfigKeys.HYPER_ISLAND_ENABLED, config.hyperIslandEnabled.toString())
         }
         return try {
             val out = context.contentResolver.call(uri, ConfigProvider.METHOD_SET, null, extras)
