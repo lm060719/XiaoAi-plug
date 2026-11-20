@@ -65,7 +65,9 @@ data class AiConfig(
     // 对话上下文最多带几轮问答（最近一小时内）。
     val contextMaxTurns: Int = DEFAULT_CONTEXT_MAX_TURNS,
     // 单轮工具调用上限。模型连续调工具到这个轮数就强制作答。
-    val maxToolRounds: Int = DEFAULT_MAX_TOOL_ROUNDS
+    val maxToolRounds: Int = DEFAULT_MAX_TOOL_ROUNDS,
+    // 图像理解:允许模型截图看屏幕。默认关。
+    val visionEnabled: Boolean = false
 ) {
     /** 解析后的 MCP 服务配置列表 */
     val mcpServers: List<McpServerConfig> get() = McpServerConfig.parseList(mcpServersRaw)
@@ -179,7 +181,8 @@ object ConfigClient {
                 ?: DEFAULT_CONTEXT_MAX_TURNS,
             maxToolRounds = result?.getString(ConfigKeys.MAX_TOOL_ROUNDS)
                 ?.toIntOrNull()?.coerceIn(MIN_TOOL_ROUNDS, MAX_TOOL_ROUNDS)
-                ?: DEFAULT_MAX_TOOL_ROUNDS
+                ?: DEFAULT_MAX_TOOL_ROUNDS,
+            visionEnabled = result?.getString(ConfigKeys.VISION_ENABLED) == "true"
         )
     }
 
@@ -211,6 +214,7 @@ object ConfigClient {
             putString(ConfigKeys.CUSTOM_HEADERS, config.customHeaders)
             putString(ConfigKeys.CONTEXT_MAX_TURNS, config.contextMaxTurns.toString())
             putString(ConfigKeys.MAX_TOOL_ROUNDS, config.maxToolRounds.toString())
+            putString(ConfigKeys.VISION_ENABLED, config.visionEnabled.toString())
         }
         return try {
             val out = context.contentResolver.call(uri, ConfigProvider.METHOD_SET, null, extras)

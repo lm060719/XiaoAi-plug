@@ -10,6 +10,9 @@ import android.location.LocationManager
 import android.net.Uri
 import android.os.CancellationSignal
 import android.util.Log
+import io.mo.xiaoaiplug.vision.VisionCapture
+import io.mo.xiaoaiplug.vision.VisionGate
+import io.mo.xiaoaiplug.vision.VisionStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -92,7 +95,7 @@ object Tools {
             getSetting, setSetting,
             mediaControl, setVolume, bluetoothControl, quickToggle,
             currentTime, recentNotifications, clipboard, getLocation, weather,
-            readSmsCode, getScreenContent, uiObserve, uiAct, getLogcat, appStateControl,
+            readSmsCode, getScreenContent, screenShot, uiObserve, uiAct, getLogcat, appStateControl,
             saveMemory
         )
     }
@@ -2207,6 +2210,52 @@ object Tools {
             out?.getString("result") ?: "error: 模块进程无响应（无障碍服务可能没开）"
         }
     )
+
+    // ---------------------------------------------------------------- 图像理解
+
+    private val screenShot = Spec(
+        name = "screen_shot",
+        description = "看一眼屏幕（截图给模型看）",
+        modelHint = "文字读不出来的时候用它：界面是自绘图/纯图标、图表、图片内容，或者 ui_observe 给的节点全是空的。" +
+                "**先用 ui_observe**——它是文本、又快又便宜；只有它答不上来才截图。每轮对话里用它超过 3 次通常说明在试错，停下来先把情况告诉用户。" +
+                "region 传 \"x,y,宽,高\" 可以只截一块；小块图更清晰、token 也更省。一张 1080p 约 1600 token，是纯文本的几十倍。" +
+                "默认关闭：用户没在「配置 → 工具 → 图像理解（视觉）」打开开关时会直接回绝，不要反复重试、更不要让用户去授权什么。" +
+                "开关打开后，密码框 / 支付类应用 / 验证码页面仍会被自动拦截；被拦截时如实告诉用户原因，改走 ui_observe 或 get_screen_content 读文字。" +
+                "传 diff=true 可以只回变化区域，连续观察同一页面时能省下大部分 token。",
+        params = listOf(
+            Param("region", "string", "只截一块：\"x,y,宽,高\"，原图像素坐标。留空截全屏"),
+            Param("maxEdge", "integer", "长边最大像素，默认 1080。要看小字就传大一点（如 1600），只看布局可以传 800"),
+            Param("quality", "integer", "JPEG 质量 30~95，默认 70。一般不用改"),
+            Param("diff", "boolean", "连续观察同一页面时传 true：与上一张比，只回变化区域，能省掉大部分 token")
+        ),
+        handler = { args, ctx -> screenShotHandler(args, ctx) }
+    )
+
+    private fun screenShotHandler(args: JSONObject, ctx: Context?): String {
+        if (ctx == null) return "error: no context available"
+        val gate = VisionGate.check(ctx)
+        gate.blocked?.let { return it }
+        return try {
+            val shot = VisionCapture.capture(
+                ctx = ctx,
+                region = args.optString("region", ""),
+                maxEdge = args.optInt("maxEdge", 1080),
+                quality = args.optInt("quality", 70),
+                diff = args.optBoolean("diff", false)
+            )
+            if (shot.unchanged) return "屏幕没有变化（与上一张相同）"
+            val id = VisionStore.put(shot.base64)
+            val tokens = (((shot.height + 767) / 768) * ((shot.width + 767) / 768) * 750) + 85
+            buildString {
+                append("已截图 ${shot.width}x${shot.height}（${shot.bytes / 1024}KB，约 $tokens token，来源 ${shot.source}，耗时 ${shot.elapsedMs}ms）")
+                if (shot.diffApplied) append("，diff 生效：${shot.diffRect}")
+                if (gate.warning.isNotBlank()) append('\n').append(gate.warning)
+                append("\n[截图#$id ${shot.width}x${shot.height}]")
+            }
+        } catch (t: Throwable) {
+            "error: ${t.message ?: t.javaClass.simpleName}"
+        }
+    }
 
     // ---------------------------------------------------------------- 界面操作
 

@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import io.mo.xiaoaiplug.auto.AccessibilityGuard
 import io.mo.xiaoaiplug.auto.UiAutoService
+import io.mo.xiaoaiplug.auto.UiPolicy
 
 object ConfigKeys {
     // 服务商:openai / anthropic / xai / siliconflow(见 AiProvider)
@@ -51,6 +52,8 @@ object ConfigKeys {
     const val CUSTOM_HEADERS = "custom_headers"
     // 单轮工具调用上限(10..300)
     const val MAX_TOOL_ROUNDS = "max_tool_rounds"
+    // 图像理解(截图给模型看)。默认关。
+    const val VISION_ENABLED = "vision_enabled"
 
     // 白名单直通:问话命中这条正则就完全不接管(不起泵、不调模型、不替换),原生行为照旧
     const val SKIP_TAKEOVER_ENABLED = "skip_takeover_enabled"
@@ -68,7 +71,7 @@ object ConfigKeys {
         BLOCK_WEB_SEARCH, WEB_SEARCH_ALLOW_WORDS,
         SPEAK_ANSWER, SHOW_THINKING, SPEAK_BRIEF, STREAM_SPEECH,
         ENABLED_TOOLS, SHELL_POLICY, USE_NATIVE_TOOLS, CONTEXT_ENABLED,
-        CONTEXT_MAX_TURNS, CUSTOM_HEADERS, MAX_TOOL_ROUNDS,
+        CONTEXT_MAX_TURNS, CUSTOM_HEADERS, MAX_TOOL_ROUNDS, VISION_ENABLED,
         SKIP_TAKEOVER_ENABLED, SKIP_TAKEOVER_PATTERN,
         AUTO_FIX_ACCESSIBILITY,
         MCP_SERVERS
@@ -95,6 +98,8 @@ class ConfigProvider : ContentProvider() {
         // 它能替用户点任意应用的任意按钮,adb shell 上任何人都不该直接调得到。
         const val METHOD_UI_OBSERVE = "ui_observe"
         const val METHOD_UI_ACT = "ui_act"
+        // 视觉隐私闸:小爱进程里的 screen_shot 工具问一句「现在能不能截」。
+        const val METHOD_VISION_SCREEN_CHECK = "vision_screen_check"
 
         // 运行记录:hook 在小爱进程里产生记录,数据库在本模块私有目录,同样得过桥。
         // 只有写入需要过桥 —— 「记录」页跟本 provider 同进程,读直接走 LogStore。
@@ -227,6 +232,26 @@ class ConfigProvider : ContentProvider() {
                         }
                     )
                 }
+            }
+            METHOD_VISION_SCREEN_CHECK -> {
+                val svc = UiAutoService.instance
+                val out = Bundle()
+                if (svc == null) {
+                    // 无障碍没连上:敏感页判断做不了。允许截,但让小爱进程在结果里带一句提醒。
+                    out.putBoolean("vision_check_available", false)
+                    out.putString("vision_check_reason", "")
+                } else {
+                    val pkg = svc.foregroundPackage().orEmpty()
+                    val reason = when {
+                        UiPolicy.isSensitivePackage(pkg) -> UiPolicy.sensitiveAppRefusal(pkg)
+                        svc.hasPasswordField() ->
+                            "error: 当前页面有密码框，已拦截截图。请让用户离开该页面后再试，或改用 ui_observe 读非敏感文字。"
+                        else -> ""
+                    }
+                    out.putBoolean("vision_check_available", reason.isEmpty())
+                    out.putString("vision_check_reason", reason)
+                }
+                out
             }
             METHOD_UI_OBSERVE, METHOD_UI_ACT -> {
                 val failure = AccessibilityGuard.ensureRunning(context!!, autoFixEnabled())

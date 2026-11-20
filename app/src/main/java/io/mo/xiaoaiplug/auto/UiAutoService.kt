@@ -261,6 +261,21 @@ class UiAutoService : AccessibilityService() {
         p != null && p != VOICE_ASSIST && p != SELF_PKG &&
             !p.startsWith("com.android.systemui") && !p.startsWith("miui.systemui")
 
+    /** 当前前台应用包名。给视觉隐私闸用(不给模型)。 */
+    fun foregroundPackage(): String? = foregroundRoot()?.packageName?.toString()
+
+    /** 前台窗口里是否有密码框。给视觉隐私闸用。 */
+    fun hasPasswordField(): Boolean = containsPassword(foregroundRoot(), 0)
+
+    private fun containsPassword(node: AccessibilityNodeInfo?, depth: Int): Boolean {
+        if (node == null || depth > 40) return false
+        if (node.isPassword) return true
+        for (i in 0 until node.childCount) {
+            if (containsPassword(node.getChild(i), depth + 1)) return true
+        }
+        return false
+    }
+
     /** 小爱的对话窗此刻是否压在最上面(坐标点击会点到它身上)。 */
     private fun assistantOverlayOnTop(): Boolean =
         (windows ?: emptyList()).maxByOrNull { it.layer }?.root?.packageName == VOICE_ASSIST

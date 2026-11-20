@@ -2,6 +2,8 @@ package io.mo.xiaoaiplug.config
 
 import android.content.Context
 import android.util.Log
+import io.mo.xiaoaiplug.vision.VisionGate
+import io.mo.xiaoaiplug.vision.VisionStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -314,6 +316,8 @@ object AiClient {
         steps: MutableList<Pair<String, Long>>,
         thinking: ThinkingTrace
     ): String {
+        // screen_shot 在工具线程里读这个开关;每轮对话开始时和配置同步一次。
+        VisionGate.enabled = config.visionEnabled
         val specs = Tools.allSpecs(config.enabledTools, config.mcpServers)
         val useNative = config.useNativeTools && nativeToolsSupported && specs.isNotEmpty()
         // 模型说"我没有这个能力"时,必须能一眼分清是**没给它工具**还是**给了它没用** ——
@@ -368,7 +372,13 @@ object AiClient {
                 // 提示并进最后一条(工具结果)里,不另起 user 消息 —— Anthropic 那边
                 // 工具结果本身就是 user 消息,再追加一条就成了两条连续 user,有的代理端点不收。
                 val last = messages.getJSONObject(messages.length() - 1)
-                last.put("content", last.optString("content") + "\n\n" + FORCE_ANSWER_NUDGE)
+                when (val content = last.opt("content")) {
+                    // 截图轮的消息 content 是数组(text + image_url)，直接拼字符串会把图片吃掉
+                    is JSONArray -> content.put(
+                        JSONObject().put("type", "text").put("text", FORCE_ANSWER_NUDGE)
+                    )
+                    else -> last.put("content", last.optString("content") + "\n\n" + FORCE_ANSWER_NUDGE)
+                }
             }
 
             val modelAt = System.currentTimeMillis()
@@ -422,6 +432,7 @@ object AiClient {
             )
             if (results.any { it.startsWith(Tools.MUTATING_BLOCKED) }) actionBlocked = true
 
+            val imageIds = results.flatMap { VisionStore.extractIds(it) }.distinct()
             if (calls.any { it.id != null }) {
                 // 原生协议:每个调用一条 role=tool 消息
                 for ((call, result) in calls.zip(results)) {
@@ -433,15 +444,41 @@ object AiClient {
                             .put("content", result)
                     )
                 }
+                // OpenAI 的 tool 消息只支持文本：截图另起一条 user 消息。
+                // Anthropic 的图片会在 anthropicRequest 里塞进对应的 tool_result，不用这条。
+                if (imageIds.isNotEmpty() && config.aiProvider.wire == AiProvider.Wire.OPENAI) {
+                    val content = JSONArray()
+                    content.put(
+                        JSONObject().put("type", "text")
+                            .put("text", "（以下是本轮工具返回的截图，供你查看。）")
+                    )
+                    for (id in imageIds) {
+                        val b64 = VisionStore.get(id) ?: continue
+                        content.put(openAiImageBlock(b64))
+                    }
+                    if (content.length() > 1) {
+                        messages.put(JSONObject().put("role", "user").put("content", content))
+                    }
+                }
             } else {
-                // 文本约定:拼成一条 user 消息回传
+                // 文本约定:拼成一条 user 消息回传;有截图就用 content 数组同时带上文字和图片
                 val sb = StringBuilder()
                 for ((call, result) in calls.zip(results)) {
                     sb.append("<tool_response>\n")
                         .append(JSONObject().put("name", call.name).put("content", result))
                         .append("\n</tool_response>\n")
                 }
-                messages.put(JSONObject().put("role", "user").put("content", sb.toString()))
+                val content: Any = if (imageIds.isEmpty()) {
+                    sb.toString()
+                } else {
+                    JSONArray().put(JSONObject().put("type", "text").put("text", sb.toString())).apply {
+                        for (id in imageIds) {
+                            val b64 = VisionStore.get(id) ?: continue
+                            put(openAiImageBlock(b64))
+                        }
+                    }
+                }
+                messages.put(JSONObject().put("role", "user").put("content", content))
             }
         }
         // 走不到这里:最后一轮必是强制作答轮,不管模型怎么答都会在循环里 return。
@@ -678,10 +715,22 @@ object AiClient {
                     system.append(m.optString("content"))
                 }
                 "tool" -> {
+                    val text = m.optString("content")
+                    val ids = VisionStore.extractIds(text)
+                    // Anthropic 的 tool_result 支持 content 数组，截图直接放在工具结果里，
+                    // 比另起一条 user 消息更稳(连续 user 有的代理端点不收)。
+                    val content: Any = if (ids.isEmpty()) text else {
+                        val blocks = JSONArray().put(JSONObject().put("type", "text").put("text", text))
+                        for (id in ids) {
+                            val b64 = VisionStore.get(id) ?: continue
+                            blocks.put(anthropicImageBlock(b64))
+                        }
+                        blocks
+                    }
                     val block = JSONObject()
                         .put("type", "tool_result")
                         .put("tool_use_id", m.optString("tool_call_id", m.optString("name")))
-                        .put("content", m.optString("content"))
+                        .put("content", content)
                     // 紧邻的上一条已经是"装工具结果的 user 消息"就并进去,否则新开一条
                     val last = converted.optJSONObject(converted.length() - 1)
                     if (last != null && last.optString("role") == "user" && last.opt("content") is JSONArray) {
@@ -693,9 +742,29 @@ object AiClient {
                     }
                 }
                 "assistant" -> converted.put(assistantToAnthropic(m))
-                else -> converted.put(
-                    JSONObject().put("role", "user").put("content", m.optString("content"))
-                )
+                else -> {
+                    val raw = m.opt("content")
+                    val content: Any = if (raw is JSONArray) {
+                        val blocks = JSONArray()
+                        for (j in 0 until raw.length()) {
+                            val b = raw.optJSONObject(j) ?: continue
+                            when (b.optString("type")) {
+                                "text" -> blocks.put(
+                                    JSONObject().put("type", "text").put("text", b.optString("text"))
+                                )
+                                "image_url" -> {
+                                    val url = b.optJSONObject("image_url")?.optString("url").orEmpty()
+                                    val data = url.substringAfter("base64,", "")
+                                    if (data.isNotEmpty()) blocks.put(anthropicImageBlock(data))
+                                }
+                            }
+                        }
+                        blocks
+                    } else {
+                        m.optString("content")
+                    }
+                    converted.put(JSONObject().put("role", "user").put("content", content))
+                }
             }
         }
 
@@ -775,6 +844,22 @@ object AiClient {
         }
         return JSONObject().put("role", "assistant").put("content", blocks)
     }
+
+    private fun openAiImageBlock(base64: String): JSONObject =
+        JSONObject()
+            .put("type", "image_url")
+            .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$base64"))
+
+    private fun anthropicImageBlock(base64: String): JSONObject =
+        JSONObject()
+            .put("type", "image")
+            .put(
+                "source",
+                JSONObject()
+                    .put("type", "base64")
+                    .put("media_type", "image/jpeg")
+                    .put("data", base64)
+            )
 
     /** Anthropic 响应 → OpenAI 形状的 assistant message,好让上面的循环原样处理。 */
     private fun anthropicToOpenAi(resp: JSONObject): JSONObject = AiResponseText.fromAnthropic(resp)

@@ -61,6 +61,18 @@ fun ToolsScreen(vm: ConfigViewModel, bottomInset: Dp, onBack: () -> Unit) {
             }
         }
 
+        item { SmallTitle("图像理解（视觉）") }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                SwitchPreference(
+                    checked = config.visionEnabled,
+                    onCheckedChange = { on -> vm.update { it.copy(visionEnabled = on) } },
+                    title = "允许模型截图看屏幕",
+                    summary = "默认关闭；密码框、支付/银行/验证码页面仍会被拦截。一张 1080p 截图约 1600 token"
+                )
+            }
+        }
+
         item {
             Text(
                 text = "已启用 ${enabledNames.size}/${Tools.ALL.size}",
