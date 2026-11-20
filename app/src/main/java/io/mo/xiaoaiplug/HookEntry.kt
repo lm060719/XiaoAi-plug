@@ -1,10 +1,13 @@
 package io.mo.xiaoaiplug
 
+import android.app.Notification
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import io.mo.xiaoaiplug.config.AiClient
+import io.mo.xiaoaiplug.island.HostIslandBridge
+import io.mo.xiaoaiplug.island.NativeIsland
 import io.mo.xiaoaiplug.config.AiConfig
 import io.mo.xiaoaiplug.config.ChatHistory
 import io.mo.xiaoaiplug.config.ConfigClient
@@ -388,6 +391,46 @@ class HookEntry : IXposedHookLoadPackage {
         hookSettingsSwitch(cl)
         hookToastCardBind(cl)
         hookBackgroundAppsNav(cl)
+        hookHostIsland(cl)
+    }
+
+    /**
+     * 抓到宿主自己的焦点通知/超级岛。模块和小爱同进程，所以 notify 里看到的就是小爱自己的岛；
+     * 抓到后由 [HostIslandBridge] 决定是放行还是换成我们的进度。
+     */
+    private fun hookHostIsland(cl: ClassLoader) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                "android.app.NotificationManager", cl, "notify",
+                String::class.java, Int::class.javaPrimitiveType, Notification::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val tag = param.args[0] as? String
+                        val id = param.args[1] as? Int ?: return
+                        val n = param.args[2] as? Notification ?: return
+                        if (HostIslandBridge.onNotify(tag, id, n)) param.result = null
+                    }
+                }
+            )
+        } catch (t: Throwable) {
+            Log.i(TAG, "hook NotificationManager.notify(String,int,Notification) failed: $t")
+        }
+        try {
+            XposedHelpers.findAndHookMethod(
+                "android.app.NotificationManager", cl, "notify",
+                Int::class.javaPrimitiveType, Notification::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val id = param.args[0] as? Int ?: return
+                        val n = param.args[1] as? Notification ?: return
+                        if (HostIslandBridge.onNotify(null, id, n)) param.result = null
+                    }
+                }
+            )
+        } catch (t: Throwable) {
+            Log.i(TAG, "hook NotificationManager.notify(int,Notification) failed: $t")
+        }
+        Log.i(TAG, "hooked NotificationManager.notify for super island")
     }
 
     // 拦截已接管轮次的原版跳转，以及独立设置要求拦截的查看类跳转。
@@ -2522,6 +2565,11 @@ class HookEntry : IXposedHookLoadPackage {
                 // 上下文在**发请求前**取一次:一小时窗口内的旧问答,不含本轮。
                 // 开关关着时顺手清空:设置页在**另一个进程**,那边调 clear() 清不到这份内存,
                 // 不在这清的话关了再开会接上一小时前的话茬。
+                val islandCtx = currentApplicationContext()
+                NativeIsland.applyEnabled(config.islandEnabled)
+                if (config.islandEnabled && islandCtx != null) {
+                    NativeIsland.begin(islandCtx)
+                }
                 val history = if (config.contextEnabled) {
                     ChatHistory.recent(maxTurns = config.contextMaxTurns)
                 } else {
@@ -2535,7 +2583,10 @@ class HookEntry : IXposedHookLoadPackage {
                 ) {
                     replyTurns.isCurrent(key) && utteranceDialogs[key].orEmpty().any { isOurs(it) }
                 }
-                if (!replyTurns.isCurrent(key)) return@Thread
+                if (!replyTurns.isCurrent(key)) {
+                    NativeIsland.hide()
+                    return@Thread
+                }
                 Log.i(TAG, "AI answer ready key=$key: $answer")
                 // 软失败([AiClient.isSoftFailure])要当失败处理,不能缓存也不能记历史。
                 // 它是**正常返回**的字符串,不像硬失败会抛异常走下面的 catch,所以得显式认。
@@ -2558,7 +2609,9 @@ class HookEntry : IXposedHookLoadPackage {
                 }
                 // 播报按 key 走,保证一次问话只出一次声(哪怕有好几个 dialogId)
                 speakAnswer(key, answer)
+                NativeIsland.finish(!failed, if (failed) "调用失败" else "")
             } catch (t: Throwable) {
+                NativeIsland.finish(false, "调用失败")
                 Log.i(TAG, "AI call failed key=$key: $t")
                 if (replyTurns.isCurrent(key)) {
                     // 按异常类型说清楚是 Key、网络还是服务商的问题,不再一律念"无法解析的工具调用"。

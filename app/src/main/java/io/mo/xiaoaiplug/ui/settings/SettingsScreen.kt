@@ -75,6 +75,17 @@ fun SettingsScreen(
                 )
             }
         }
+        item { SmallTitle("超级岛") }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                SwitchPreference(
+                    checked = config.islandEnabled,
+                    onCheckedChange = { on -> vm.update { it.copy(islandEnabled = on) } },
+                    title = "回答时显示超级岛",
+                    summary = "在 HyperOS 超级岛/焦点通知里显示任务进度，点岛回到小爱"
+                )
+            }
+        }
         item { SmallTitle("外观") }
         item {
             Card(Modifier.fillMaxWidth(), insideMargin = CardContentPadding) {

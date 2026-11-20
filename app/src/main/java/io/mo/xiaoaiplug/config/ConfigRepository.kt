@@ -146,6 +146,7 @@ class ConfigRepository private constructor(context: Context) {
         skipTakeoverPattern = DEFAULT_SKIP_TAKEOVER_PATTERN,
         autoFixAccessibility = false,
         mcpServersRaw = "",
-        visionEnabled = false
+        visionEnabled = false,
+        islandEnabled = true
     )
 }

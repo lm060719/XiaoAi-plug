@@ -2,6 +2,7 @@ package io.mo.xiaoaiplug.config
 
 import android.content.Context
 import android.util.Log
+import io.mo.xiaoaiplug.island.NativeIsland
 import io.mo.xiaoaiplug.vision.VisionGate
 import io.mo.xiaoaiplug.vision.VisionStore
 import org.json.JSONArray
@@ -431,6 +432,8 @@ object AiClient {
                         to System.currentTimeMillis() - toolAt
             )
             if (results.any { it.startsWith(Tools.MUTATING_BLOCKED) }) actionBlocked = true
+            // 超级岛:第 3 轮工具之后才开始显示百分比,前两轮保持"正在理解你的问题…"
+            NativeIsland.progress(iter + 1, maxRounds)
 
             val imageIds = results.flatMap { VisionStore.extractIds(it) }.distinct()
             if (calls.any { it.id != null }) {

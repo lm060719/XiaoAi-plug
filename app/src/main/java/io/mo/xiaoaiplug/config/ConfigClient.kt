@@ -67,7 +67,9 @@ data class AiConfig(
     // 单轮工具调用上限。模型连续调工具到这个轮数就强制作答。
     val maxToolRounds: Int = DEFAULT_MAX_TOOL_ROUNDS,
     // 图像理解:允许模型截图看屏幕。默认关。
-    val visionEnabled: Boolean = false
+    val visionEnabled: Boolean = false,
+    // 超级岛/焦点通知:回答时在岛里显示任务进度。默认开。
+    val islandEnabled: Boolean = true
 ) {
     /** 解析后的 MCP 服务配置列表 */
     val mcpServers: List<McpServerConfig> get() = McpServerConfig.parseList(mcpServersRaw)
@@ -182,7 +184,10 @@ object ConfigClient {
             maxToolRounds = result?.getString(ConfigKeys.MAX_TOOL_ROUNDS)
                 ?.toIntOrNull()?.coerceIn(MIN_TOOL_ROUNDS, MAX_TOOL_ROUNDS)
                 ?: DEFAULT_MAX_TOOL_ROUNDS,
-            visionEnabled = result?.getString(ConfigKeys.VISION_ENABLED) == "true"
+            visionEnabled = result?.getString(ConfigKeys.VISION_ENABLED) == "true",
+            islandEnabled = result?.getString(ConfigKeys.ISLAND_ENABLED).let {
+                it.isNullOrEmpty() || it == "true"
+            }
         )
     }
 
@@ -215,6 +220,7 @@ object ConfigClient {
             putString(ConfigKeys.CONTEXT_MAX_TURNS, config.contextMaxTurns.toString())
             putString(ConfigKeys.MAX_TOOL_ROUNDS, config.maxToolRounds.toString())
             putString(ConfigKeys.VISION_ENABLED, config.visionEnabled.toString())
+            putString(ConfigKeys.ISLAND_ENABLED, config.islandEnabled.toString())
         }
         return try {
             val out = context.contentResolver.call(uri, ConfigProvider.METHOD_SET, null, extras)
