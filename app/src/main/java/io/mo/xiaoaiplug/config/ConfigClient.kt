@@ -69,7 +69,9 @@ data class AiConfig(
     // 图像理解:允许模型截图看屏幕。默认关。
     val visionEnabled: Boolean = false,
     // 超级岛/焦点通知:回答时在岛里显示任务进度。默认开。
-    val islandEnabled: Boolean = true
+    val islandEnabled: Boolean = true,
+    // 用 HyperIsland 模块渲染超级岛。默认开;没装/关掉时退回宿主焦点通知。
+    val hyperIslandEnabled: Boolean = true
 ) {
     /** 解析后的 MCP 服务配置列表 */
     val mcpServers: List<McpServerConfig> get() = McpServerConfig.parseList(mcpServersRaw)
@@ -187,6 +189,9 @@ object ConfigClient {
             visionEnabled = result?.getString(ConfigKeys.VISION_ENABLED) == "true",
             islandEnabled = result?.getString(ConfigKeys.ISLAND_ENABLED).let {
                 it.isNullOrEmpty() || it == "true"
+            },
+            hyperIslandEnabled = result?.getString(ConfigKeys.HYPER_ISLAND_ENABLED).let {
+                it.isNullOrEmpty() || it == "true"
             }
         )
     }
@@ -221,6 +226,7 @@ object ConfigClient {
             putString(ConfigKeys.MAX_TOOL_ROUNDS, config.maxToolRounds.toString())
             putString(ConfigKeys.VISION_ENABLED, config.visionEnabled.toString())
             putString(ConfigKeys.ISLAND_ENABLED, config.islandEnabled.toString())
+            putString(ConfigKeys.HYPER_ISLAND_ENABLED, config.hyperIslandEnabled.toString())
         }
         return try {
             val out = context.contentResolver.call(uri, ConfigProvider.METHOD_SET, null, extras)

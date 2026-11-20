@@ -77,6 +77,8 @@ object HostIslandBridge {
      */
     fun onNotify(tag: String?, id: Int, notification: Notification): Boolean {
         if (!isIsland(id, notification)) return false
+        // HyperIsland 正在显示我们的岛：宿主自己的岛刷新直接吞掉，避免两个岛/两个图标
+        if (NativeIsland.isHyperShowing()) return true
         synchronized(lock) {
             this.tag = tag
             this.id = id

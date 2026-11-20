@@ -15,8 +15,15 @@
         android:name="android.permission.WRITE_SECURE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
+    <!-- 岛上的「补充」用签名权限回传，只有本模块自己的进程能发，别的应用注入不了。 -->
+    <permission
+        android:name="io.mo.xiaoaiplug.permission.INJECT"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="io.mo.xiaoaiplug.permission.INJECT" />
+
     <queries>
         <package android:name="com.miui.voiceassist" />
+        <package android:name="io.github.hyperisland" />
     </queries>
 
     <application
@@ -54,6 +61,13 @@
             android:name=".config.ConfigProvider"
             android:authorities="io.mo.xiaoaiplug.config"
             android:exported="true" />
+
+        <!-- 岛上的「补充」按钮/通知回复打开它；文本通过签名权限的广播交给宿主进程。 -->
+        <activity
+            android:name=".island.IslandSupplementActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog" />
 
         <service
             android:name=".auto.UiAutoService"

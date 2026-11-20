@@ -325,6 +325,11 @@ class HookEntry : IXposedHookLoadPackage {
             SettingsHook.install(lpparam)
             return
         }
+        // HyperIsland 的岛分发接收器在 SystemUI 里；只放行它那条 SEND_ISLAND 权限给小爱/本模块。
+        if (lpparam.packageName == "com.android.systemui") {
+            hookHyperIslandTrust(lpparam.classLoader)
+            return
+        }
         if (lpparam.packageName != TARGET_PKG) return
         Log.i(TAG, "loaded into $TARGET_PKG process=${lpparam.processName} revision=reply-ui-2")
         targetClassLoader = lpparam.classLoader
@@ -371,6 +376,37 @@ class HookEntry : IXposedHookLoadPackage {
                 }
             }
         )
+    }
+
+    /**
+     * HyperIsland 用 signature 级 SEND_ISLAND 校验岛的发送方。我们不是同一个签名，
+     * 所以只在 SystemUI 里把这一条权限对本模块/超级小爱放行 —— 其它权限、其它应用不受影响。
+     */
+    private fun hookHyperIslandTrust(cl: ClassLoader) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                "android.app.ContextImpl", cl, "checkPermission",
+                String::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (param.args[0] != "io.github.hyperisland.SEND_ISLAND") return
+                        val uid = param.args[2] as? Int ?: return
+                        val ctx = param.thisObject as? Context ?: return
+                        val pkgs = try {
+                            ctx.packageManager.getPackagesForUid(uid)
+                        } catch (_: Throwable) {
+                            null
+                        } ?: return
+                        if (pkgs.any { it == TARGET_PKG || it == SELF_PKG }) {
+                            param.result = android.content.pm.PackageManager.PERMISSION_GRANTED
+                        }
+                    }
+                }
+            )
+            Log.i(TAG, "hooked HyperIsland SEND_ISLAND trust in SystemUI")
+        } catch (t: Throwable) {
+            Log.w(TAG, "hook HyperIsland trust failed: $t")
+        }
     }
 
     private fun installHostHooks(cl: ClassLoader) {
@@ -2569,6 +2605,7 @@ class HookEntry : IXposedHookLoadPackage {
                 IslandTaskControl.start(key, Thread.currentThread())
                 val islandCtx = currentApplicationContext()
                 NativeIsland.applyEnabled(config.islandEnabled)
+                NativeIsland.applyHyperEnabled(config.hyperIslandEnabled)
                 if (config.islandEnabled && islandCtx != null) {
                     NativeIsland.begin(
                         islandCtx,

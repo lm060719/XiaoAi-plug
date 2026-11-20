@@ -84,6 +84,12 @@ fun SettingsScreen(
                     title = "回答时显示超级岛",
                     summary = "在 HyperOS 超级岛/焦点通知里显示任务进度，点岛回到小爱"
                 )
+                SwitchPreference(
+                    checked = config.hyperIslandEnabled,
+                    onCheckedChange = { on -> vm.update { it.copy(hyperIslandEnabled = on) } },
+                    title = "使用 HyperIsland 渲染",
+                    summary = "样式更好；需在 LSPosed 里把本模块作用域勾选 com.android.systemui。关闭后退回宿主焦点通知"
+                )
             }
         }
         item { SmallTitle("外观") }

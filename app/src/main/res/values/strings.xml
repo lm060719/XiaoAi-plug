@@ -9,5 +9,7 @@
         <item>io.mo.xiaoaiplug</item>
         <!-- 只用来在「小米澎湃 AI」页插一个本模块入口，见 SettingsHook -->
         <item>com.android.settings</item>
+        <!-- 只用来放行 HyperIsland 岛广播的 SEND_ISLAND 权限给本模块/超级小爱，见 hookHyperIslandTrust -->
+        <item>com.android.systemui</item>
     </string-array>
 </resources>
