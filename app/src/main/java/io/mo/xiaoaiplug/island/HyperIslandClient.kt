@@ -41,7 +41,8 @@ object HyperIslandClient {
         content: String,
         ongoing: Boolean,
         actions: List<Notification.Action>,
-        expand: RemoteViews? = null
+        expand: RemoteViews? = null,
+        clearBeforePost: Boolean = true
     ): Boolean {
         if (!available(context)) return false
         val icon = try {
@@ -64,7 +65,9 @@ object HyperIslandClient {
             putBoolean("preserveStatusBarSmallIcon", false)
             putBoolean("isOngoing", ongoing)
             putBoolean("showIslandIcon", true)
-            putBoolean("clearBeforePost", true)
+            // clearBeforePost=true 会先 cancel 再 notify，岛上表现就是消失重弹；
+            // 后续状态更新必须原地刷新，只有开始/收尾才清旧状态。
+            putBoolean("clearBeforePost", clearBeforePost)
             putBoolean("islandOnly", true)
             putBoolean("updatable", true)
             putBoolean("islandEnabled", true)

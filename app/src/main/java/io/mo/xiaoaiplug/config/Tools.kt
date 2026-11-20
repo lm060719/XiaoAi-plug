@@ -361,7 +361,7 @@ object Tools {
                 ?: return "error: 当前「shell 安全策略」为「询问」，但确认界面不可用，命令未执行。"
             if (!approve(command)) {
                 Log.i(TAG, "run_shell confirmation denied: $command")
-                return "error: 用户取消了本次命令执行，命令没有执行。请如实告诉用户，或改用只读查询。"
+                return "error: 本次命令没有执行（用户取消，或超级岛确认界面不可用）。请如实告诉用户，或改用只读查询。"
             }
         }
         return try {

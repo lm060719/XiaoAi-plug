@@ -35,6 +35,8 @@ object NativeIsland {
 
     private const val REQ_STOP = 2
     private const val REQ_SUPPLEMENT = 3
+    private const val REQ_CONFIRM_ALLOW = 4
+    private const val REQ_CONFIRM_DENY = 5
 
     private val lock = Any()
     private val generation = AtomicLong(0)
@@ -47,6 +49,9 @@ object NativeIsland {
     private var hyperLinger: Boolean = false
     @Volatile
     private var showing: Boolean = false
+    /** 岛上正在等用户确认执行命令；期间普通状态更新不覆盖确认界面。 */
+    @Volatile
+    private var confirming: Boolean = false
     @Volatile
     private var appContext: Context? = null
     @Volatile
@@ -91,6 +96,7 @@ object NativeIsland {
         supplementCallback = onSupplement
         actionsEnabled = onStop != null || onSupplement != null
         hyperLinger = false
+        confirming = false
         hyperMode = HyperIslandClient.available(app)
         if (!hyperMode) {
             Log.w(TAG, "HyperIsland unavailable/disabled; island skipped (no fallback)")
@@ -122,7 +128,7 @@ object NativeIsland {
 
     fun progress(current: Int, total: Int) {
         val ctx = appContext ?: return
-        if (!enabled || !showing || current < MIN_PROGRESS_ROUND) return
+        if (!enabled || !showing || confirming || current < MIN_PROGRESS_ROUND) return
         val percent = if (total > 0) ((current * 100) / total).coerceIn(0, 100) else -1
         if (percent < 0) return
         synchronized(lock) {
@@ -137,7 +143,7 @@ object NativeIsland {
 
     fun step(title: String, content: String, current: Int = -1, total: Int = -1) {
         val ctx = appContext ?: return
-        if (!enabled || !showing) return
+        if (!enabled || !showing || confirming) return
         val percent = if (current >= 0 && total > 0) ((current * 100) / total).coerceIn(0, 100) else lastProgress
         val changed = synchronized(lock) {
             val changed = title != lastTitle || content != lastContent
@@ -163,6 +169,67 @@ object NativeIsland {
         status("$prefix · $content")
     }
 
+    /**
+     * 「询问」策略：在现有岛上原地换成确认界面，不拉起任何 Activity。
+     * 用户点执行/取消后由 ToolConfirmBridge 回传，再调用 [endConfirm] 恢复运行态。
+     */
+    fun showConfirm(id: String, command: String): Boolean {
+        val ctx = appContext ?: return false
+        if (!enabled || !showing || !hyperMode) return false
+        val title = "需要确认"
+        val content = "执行这条命令？\n$command\n\n35 秒内未操作将自动取消"
+        val allow = confirmPending(ctx, id, true)
+        val deny = confirmPending(ctx, id, false)
+        val actions = listOf(
+            Notification.Action.Builder(actionIcon(ctx), "执行", allow).build(),
+            Notification.Action.Builder(actionIcon(ctx), "取消", deny).build()
+        )
+        synchronized(lock) {
+            confirming = true
+            lastTitle = title
+            lastContent = content
+            if (history.lastOrNull() != "等待确认：$command") {
+                history.add("等待确认：$command")
+                while (history.size > MAX_HISTORY) history.removeAt(0)
+            }
+        }
+        val ok = HyperIslandClient.post(
+            ctx, title, content, ongoing = true,
+            actions = actions,
+            expand = IslandExpandView.buildConfirm(title, content, allow, deny),
+            clearBeforePost = false
+        )
+        if (!ok) {
+            synchronized(lock) { confirming = false }
+            Log.w(TAG, "island confirm post failed")
+        }
+        return ok
+    }
+
+    /** 确认结束，恢复普通运行态（停止/引导按钮和步骤日志）。 */
+    fun endConfirm(result: String) {
+        val was = synchronized(lock) {
+            val value = confirming
+            confirming = false
+            value
+        }
+        if (!was) return
+        status(result.ifBlank { "继续执行…" })
+    }
+
+    private fun confirmPending(context: Context, id: String, allow: Boolean): PendingIntent {
+        val intent = Intent(ToolConfirmIntents.ACTION_RESULT_LOCAL)
+            .setPackage(context.packageName)
+            .putExtra(ToolConfirmIntents.KEY_ID, id)
+            .putExtra(ToolConfirmIntents.KEY_ALLOW, allow)
+        return PendingIntent.getBroadcast(
+            context,
+            if (allow) REQ_CONFIRM_ALLOW else REQ_CONFIRM_DENY,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     fun finish(success: Boolean, message: String = "") {
         val ctx = appContext ?: return
         if (!enabled || !showing) return
@@ -176,6 +243,7 @@ object NativeIsland {
         }
         actionsEnabled = false
         unregisterActions()
+        confirming = false
         synchronized(lock) {
             showing = false
             lastTitle = title
@@ -188,7 +256,8 @@ object NativeIsland {
             HyperIslandClient.post(
                 ctx, title, content, ongoing = false,
                 actions = emptyList(),
-                expand = buildExpand(title)
+                expand = buildExpand(title),
+                clearBeforePost = false
             )
             // 结束态还在岛上停留几秒；这段时间继续吞宿主的岛通知，避免两个岛并排。
             hyperLinger = true
@@ -201,6 +270,7 @@ object NativeIsland {
         val ctx = appContext ?: return
         activeGen = generation.incrementAndGet()
         actionsEnabled = false
+        confirming = false
         hyperLinger = false
         unregisterActions()
         synchronized(lock) {
@@ -222,7 +292,8 @@ object NativeIsland {
         if (!hyperMode) return
         HyperIslandClient.post(
             context, title, content, ongoing = true,
-            actions = buildActions(context), expand = buildExpand(title)
+            actions = buildActions(context), expand = buildExpand(title),
+            clearBeforePost = false
         )
     }
 
@@ -346,6 +417,7 @@ object NativeIsland {
         }
         hyperMode = false
         hyperLinger = false
+        confirming = false
         synchronized(lock) {
             lastTitle = ""
             lastContent = ""
@@ -363,6 +435,7 @@ object NativeIsland {
             if (activeGen == gen) {
                 HyperIslandClient.cancel(context)
                 hyperLinger = false
+                confirming = false
                 synchronized(lock) {
                     lastTitle = ""
                     lastContent = ""

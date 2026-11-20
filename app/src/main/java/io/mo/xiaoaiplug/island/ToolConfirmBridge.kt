@@ -11,10 +11,10 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * 「询问」策略下，工具线程在这里等用户在卡片上点「执行 / 取消」。
+ * 「询问」策略下，工具线程在这里等用户在超级岛上点「执行 / 取消」。
  *
- * 卡片是模块进程里的 [ToolConfirmActivity]；结果通过模块签名权限广播回到宿主进程。
- * 同一时间只允许一张确认卡，避免一轮多个命令叠在一起。
+ * 确认界面直接复用正在显示的超级岛，不拉起任何 Activity，所以不会把插件 app 带到前台。
+ * 岛上的按钮是宿主进程自己创建的 PendingIntent，通过进程内广播回传。
  */
 object ToolConfirmBridge {
 
@@ -25,7 +25,7 @@ object ToolConfirmBridge {
     private val gate = Any()
     @Volatile private var receiver: BroadcastReceiver? = null
 
-    /** 在宿主进程里弹卡片并阻塞等待。返回 true 才允许执行。 */
+    /** 在岛上弹确认并阻塞等待。返回 true 才允许执行。 */
     fun ask(context: Context?, command: String): Boolean {
         val ctx = context ?: return false
         ensureReceiver(ctx)
@@ -33,26 +33,29 @@ object ToolConfirmBridge {
             val id = UUID.randomUUID().toString()
             val decision = CompletableFuture<Boolean>()
             pending[id] = decision
-            val intent = Intent()
-                .setClassName(IslandIntents.SELF_PACKAGE, ToolConfirmIntents.ACTIVITY)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .putExtra(ToolConfirmIntents.KEY_ID, id)
-                .putExtra(ToolConfirmIntents.KEY_COMMAND, command)
-            try {
-                ctx.startActivity(intent)
-            } catch (t: Throwable) {
+            if (!NativeIsland.showConfirm(id, command)) {
                 pending.remove(id)
-                Log.w(TAG, "tool confirm card failed: $t")
+                Log.w(TAG, "island confirm unavailable; command denied")
                 return false
             }
-            try {
+            var timedOut = false
+            val allowed = try {
                 decision.get(TIMEOUT_MS, TimeUnit.MILLISECONDS)
             } catch (t: Throwable) {
+                timedOut = true
                 Log.w(TAG, "tool confirm timed out: $command")
                 false
             } finally {
                 pending.remove(id)
             }
+            NativeIsland.endConfirm(
+                when {
+                    allowed -> "已允许执行命令"
+                    timedOut -> "确认超时，命令未执行"
+                    else -> "已取消执行命令"
+                }
+            )
+            allowed
         }
     }
 
@@ -63,20 +66,19 @@ object ToolConfirmBridge {
             val app = context.applicationContext
             val current = object : BroadcastReceiver() {
                 override fun onReceive(c: Context?, intent: Intent?) {
-                    if (intent?.action != ToolConfirmIntents.ACTION_RESULT) return
+                    if (intent?.action != ToolConfirmIntents.ACTION_RESULT_LOCAL) return
                     val id = intent.getStringExtra(ToolConfirmIntents.KEY_ID) ?: return
                     val allow = intent.getBooleanExtra(ToolConfirmIntents.KEY_ALLOW, false)
                     pending.remove(id)?.complete(allow)
                 }
             }
             try {
-                // 只有持有模块签名权限的本模块进程能回传结果，别的应用伪造不了「执行」。
+                // 岛按钮的 PendingIntent 由宿主进程创建，进程内接收即可；
+                // 不对外导出，别的应用伪造不了「执行」。
                 app.registerReceiver(
                     current,
-                    IntentFilter(ToolConfirmIntents.ACTION_RESULT),
-                    IslandIntents.PERMISSION_INJECT,
-                    null,
-                    Context.RECEIVER_EXPORTED
+                    IntentFilter(ToolConfirmIntents.ACTION_RESULT_LOCAL),
+                    Context.RECEIVER_NOT_EXPORTED
                 )
                 receiver = current
                 Log.i(TAG, "tool confirm receiver registered")
