@@ -53,6 +53,47 @@ internal object InstructionHistory {
         })
     }
 
+    /**
+     * 任务刚开始时先垫一条「正在执行…」历史记录。
+     *
+     * 历史页只读 instruction_info；小爱自己的 FrontendPage 往往要等这轮收尾才落库，
+     * 后台执行时用户点岛回到 App 就只剩一片空白。先插我们自己的占位，最终 patch 再把它改掉。
+     * Query 行可能比 setQueryInfo 晚一点写入，短窗口内重试几次。
+     */
+    fun begin(context: Context, dialogId: String, text: String) {
+        if (dialogId.isBlank() || text.isBlank()) return
+        val db = context.getDatabasePath(DB_NAME)
+        worker.post(object : Runnable {
+            private var tries = 0
+            override fun run() {
+                if (tryBegin(db, dialogId, text)) return
+                if (++tries < 10) worker.postDelayed(this, 200L)
+            }
+        })
+    }
+
+    private fun tryBegin(file: File, dialogId: String, text: String): Boolean {
+        if (!file.exists()) return false
+        return try {
+            SQLiteDatabase.openDatabase(file.path, null,
+                SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING).use { db ->
+                if (!hasQuery(db, dialogId)) return false
+                val front = rows(db, dialogId, "FrontendPage")
+                val ours = front.filter { it.insId.startsWith(OWN_INS_PREFIX) }
+                when {
+                    // 已经垫过或最终答案已写入，绝不能再被开始的占位覆盖
+                    ours.isNotEmpty() -> true
+                    // 小爱自己已经有卡，别再垫一条，避免历史里出现两条
+                    front.isNotEmpty() -> true
+                    else -> insertFrontendPage(db, dialogId, text)
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "instruction history begin failed dialogId=$dialogId: $t")
+            false
+        }
+    }
+
     private fun patchOnce(file: File, dialogId: String, answer: String) {
         if (!file.exists()) return
         try {

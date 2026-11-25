@@ -7,6 +7,7 @@ import android.os.Looper
 import android.util.Log
 import io.mo.xiaoaiplug.config.AiClient
 import io.mo.xiaoaiplug.island.HostIslandBridge
+import io.mo.xiaoaiplug.island.HostForeground
 import io.mo.xiaoaiplug.island.IslandTaskControl
 import io.mo.xiaoaiplug.island.NativeIsland
 import io.mo.xiaoaiplug.island.ToolConfirmBridge
@@ -434,6 +435,65 @@ class HookEntry : IXposedHookLoadPackage {
         hookToastCardBind(cl)
         hookBackgroundAppsNav(cl)
         hookHostIsland(cl)
+        hookHostForeground()
+    }
+
+    /** 记录宿主 Activity 前后台，并据此切换岛和前台卡片的显示。 */
+    private fun hookHostForeground() {
+        try {
+            val activityClass = android.app.Activity::class.java
+            XposedBridge.hookAllMethods(activityClass, "onResume", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val activity = param.thisObject as? android.app.Activity ?: return
+                    HostForeground.onResume(activity)
+                    NativeIsland.onHostForeground()
+                    resumeActiveCards()
+                }
+            })
+            XposedBridge.hookAllMethods(activityClass, "onPostResume", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val activity = param.thisObject as? android.app.Activity ?: return
+                    HostForeground.onResume(activity)
+                    NativeIsland.onHostForeground()
+                    resumeActiveCards()
+                }
+            })
+            XposedBridge.hookAllMethods(activityClass, "onPause", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val activity = param.thisObject as? android.app.Activity ?: return
+                    HostForeground.onPause(activity)
+                    if (!HostForeground.isVisible()) NativeIsland.onHostBackground()
+                }
+            })
+            XposedBridge.hookAllMethods(activityClass, "onStop", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val activity = param.thisObject as? android.app.Activity ?: return
+                    HostForeground.onPause(activity)
+                    if (!HostForeground.isVisible()) NativeIsland.onHostBackground()
+                }
+            })
+            Log.i(TAG, "hooked host foreground lifecycle")
+        } catch (t: Throwable) {
+            Log.w(TAG, "hook host foreground failed: $t")
+        }
+    }
+
+    /** 回到前台时把正在执行的卡片补到当前会话，用户一进来就能看到进度和停止按钮。 */
+    private fun resumeActiveCards() {
+        val key = IslandTaskControl.currentKey ?: return
+        ensureActiveCardsRetry(key)
+    }
+
+    /** 卡片容器/Room 卡片经常比 onResume 晚一点就绪，短窗口内多补几次，幂等。 */
+    private fun ensureActiveCardsRetry(key: String) {
+        for (delay in listOf(0L, 500L, 1_500L)) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                if (!replyTurns.isCurrent(key) || !replyTurns.ownsCurrent()) return@postDelayed
+                for (id in utteranceDialogs[key].orEmpty()) {
+                    ensureAnswerCard(id, "正在执行…")
+                }
+            }, delay)
+        }
     }
 
     /**
@@ -1350,7 +1410,7 @@ class HookEntry : IXposedHookLoadPackage {
         // 从现在起压制小爱写进历史库的兜底文案,直到我们的答案写进去
         markHistoryPending(dialogId)
         // 关键:趁界面还活着,立刻加一张占位卡(答案 6 秒后才到,那时界面已收起就晚了)
-        ensureAnswerCard(dialogId)
+        ensureAnswerCard(dialogId, "正在执行…")
     }
 
     // 捕获当前活跃的结果渲染 sink:App(flowableresult.d)和悬浮窗(widget.d)各用一套,
@@ -1474,7 +1534,7 @@ class HookEntry : IXposedHookLoadPackage {
             card
         }
 
-    private fun ensureAnswerCard(dialogId: String) {
+    private fun ensureAnswerCard(dialogId: String, fallback: String? = null) {
         val key = replyTurns.keyFor(dialogId) ?: return
         if (!replyTurns.isCurrent(key) || !replyTurns.ownsCurrent()) return
         val cl = targetClassLoader ?: return
@@ -1485,7 +1545,7 @@ class HookEntry : IXposedHookLoadPackage {
                 val s = session(dialogId)
                 s.answerCard = WeakReference(card)
                 s.pendingViewAnswer = true
-                val text = replyDisplayText(key, s.aiAnswer ?: utteranceAnswers[key])
+                val text = replyDisplayText(key, s.aiAnswer ?: utteranceAnswers[key] ?: fallback)
                 ourCardTexts[System.identityHashCode(card)] = text
                 card.javaClass.getMethod("updateCardText", String::class.java).invoke(card, cardModelText(text))
                 // 卡片经过 r1 -> t0 两层路由不代表换了容器。已添加的对象不再重复 addCard。
@@ -1666,8 +1726,9 @@ class HookEntry : IXposedHookLoadPackage {
                     onToggleThinking = {}, onToggleTool = {}
                 )
             } else {
+                val stopKey = replyCards.keyFor(card)
                 ReplyTextRenderer.render(
-                    tv, presentation.display(""),
+                    tv, presentation.display("正在执行…"),
                     onToggleThinking = { index ->
                         presentation.toggleThinking(index)
                         forceShowToastViewHolder(card, presentation.text(""))
@@ -1675,7 +1736,8 @@ class HookEntry : IXposedHookLoadPackage {
                     onToggleTool = { index ->
                         presentation.toggleTool(index)
                         forceShowToastViewHolder(card, presentation.text(""))
-                    }
+                    },
+                    onStop = stopKey?.let { key -> { IslandTaskControl.cancel(key) } }
                 )
             }
             Log.i(TAG, "forceShow: card@${System.identityHashCode(card)} tv set," +
@@ -2727,12 +2789,22 @@ class HookEntry : IXposedHookLoadPackage {
                 }
                 // 流式已重开:此前工具全挂是因为 arguments/name 的 JSON null 被 optString 拼成
                 // 字面量 "null" 毁了参数(已加 isNull 防护)。带着调试日志一起放出去,真机核对。
+                //
+                // 执行一开始就把答案卡和历史占位建出来：后台执行时用户点岛回来，
+                // 立刻能看到正在跑的记录和卡片底部「停止执行」，而不是等模型答完才有记录。
+                val appCtx = currentApplicationContext()
+                val sink = streamSinkFor(key, config)
+                for (id in utteranceDialogs[key].orEmpty()) {
+                    ensureAnswerCard(id, "正在执行…")
+                    appCtx?.let { InstructionHistory.begin(it, id, "正在执行…") }
+                }
+                ensureActiveCardsRetry(key)
                 val answer = AiClient.chat(
-                    config, queryText, currentApplicationContext(), history, streamSinkFor(key, config),
+                    config, queryText, appCtx, history, sink,
                     shouldStop = { IslandTaskControl.isCancelled(key) },
                     nextSupplement = { IslandTaskControl.takeSupplement(key) },
                     confirmShell = { command ->
-                        ToolConfirmBridge.ask(islandCtx ?: currentApplicationContext(), command)
+                        ToolConfirmBridge.ask(islandCtx ?: appCtx, command)
                     }
                 ) {
                     replyTurns.isCurrent(key) && utteranceDialogs[key].orEmpty().any { isOurs(it) }
@@ -2740,11 +2812,17 @@ class HookEntry : IXposedHookLoadPackage {
                 if (IslandTaskControl.isCancelled(key)) {
                     IslandTaskControl.finish(key)
                     NativeIsland.hide()
+                    for (id in utteranceDialogs[key].orEmpty()) {
+                        applyAnswer(key, id, AiClient.CANCELLED_ANSWER)
+                    }
                     return@Thread
                 }
                 if (!replyTurns.isCurrent(key)) {
                     IslandTaskControl.finish(key)
                     NativeIsland.hide()
+                    for (id in utteranceDialogs[key].orEmpty()) {
+                        appCtx?.let { InstructionHistory.patch(it, id, "（任务已中断）") }
+                    }
                     return@Thread
                 }
                 Log.i(TAG, "AI answer ready key=$key: $answer")

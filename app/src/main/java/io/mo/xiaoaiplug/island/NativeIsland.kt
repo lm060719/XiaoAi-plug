@@ -49,6 +49,9 @@ object NativeIsland {
     private var hyperLinger: Boolean = false
     @Volatile
     private var showing: Boolean = false
+    /** 当前有 AI 任务需要显示进度；前台时 wanted=true 但不上岛。 */
+    @Volatile
+    private var wanted: Boolean = false
     /** 岛上正在等用户确认执行命令；期间普通状态更新不覆盖确认界面。 */
     @Volatile
     private var confirming: Boolean = false
@@ -92,6 +95,7 @@ object NativeIsland {
         if (!enabled) return false
         val app = context.applicationContext ?: return false
         appContext = app
+        wanted = true
         stopCallback = onStop
         supplementCallback = onSupplement
         actionsEnabled = onStop != null || onSupplement != null
@@ -107,28 +111,40 @@ object NativeIsland {
         if (actionsEnabled) registerActions(app)
         activeGen = generation.incrementAndGet()
         synchronized(lock) {
-            showing = true
+            showing = false
             lastTitle = title
             lastContent = content
             lastProgress = -1
             history.clear()
             history.add(content)
         }
+        if (HostForeground.isVisible()) {
+            Log.i(TAG, "host foreground; island deferred until background")
+            return false
+        }
         val ok = HyperIslandClient.post(
             app, title, content, ongoing = true,
             actions = buildActions(app), expand = buildExpand(title)
         )
         if (!ok) {
-            synchronized(lock) { showing = false }
             unregisterActions()
             Log.w(TAG, "HyperIsland post failed; island skipped (no fallback)")
+        } else {
+            showing = true
         }
         return ok
     }
 
     fun progress(current: Int, total: Int) {
         val ctx = appContext ?: return
-        if (!enabled || !showing || confirming || current < MIN_PROGRESS_ROUND) return
+        if (!enabled || !wanted || confirming || current < MIN_PROGRESS_ROUND) return
+        if (HostForeground.isVisible()) {
+            if (showing) {
+                HyperIslandClient.cancel(ctx)
+                showing = false
+            }
+            return
+        }
         val percent = if (total > 0) ((current * 100) / total).coerceIn(0, 100) else -1
         if (percent < 0) return
         synchronized(lock) {
@@ -143,7 +159,12 @@ object NativeIsland {
 
     fun step(title: String, content: String, current: Int = -1, total: Int = -1) {
         val ctx = appContext ?: return
-        if (!enabled || !showing || confirming) return
+        if (!enabled || !wanted || confirming) return
+        val foreground = HostForeground.isVisible()
+        if (foreground && showing) {
+            HyperIslandClient.cancel(ctx)
+            showing = false
+        }
         val percent = if (current >= 0 && total > 0) ((current * 100) / total).coerceIn(0, 100) else lastProgress
         val changed = synchronized(lock) {
             val changed = title != lastTitle || content != lastContent
@@ -158,13 +179,13 @@ object NativeIsland {
             lastProgress = percent
             changed
         }
-        if (!changed) return
+        if (!changed || foreground) return
         update(ctx, title, content, percent)
     }
 
     fun subStep(name: String?, content: String) {
         val ctx = appContext ?: return
-        if (!enabled || !showing) return
+        if (!enabled || !wanted) return
         val prefix = name?.takeIf { it.isNotBlank() } ?: "子代理"
         status("$prefix · $content")
     }
@@ -175,7 +196,7 @@ object NativeIsland {
      */
     fun showConfirm(id: String, command: String): Boolean {
         val ctx = appContext ?: return false
-        if (!enabled || !showing || !hyperMode) return false
+        if (!enabled || !wanted || !showing || !hyperMode || HostForeground.isVisible()) return false
         val title = "需要确认"
         val content = "执行这条命令？\n$command\n\n35 秒内未操作将自动取消"
         val allow = confirmPending(ctx, id, true)
@@ -230,11 +251,32 @@ object NativeIsland {
         )
     }
 
+    /** 宿主回到前台：不显示岛，进度交给聊天卡片。确认中的岛保留，避免用户刚打开 app 就丢掉决策。 */
+    fun onHostForeground() {
+        val ctx = appContext ?: return
+        if (!wanted || !showing || confirming) return
+        HyperIslandClient.cancel(ctx)
+        showing = false
+        Log.i(TAG, "host foreground; island hidden")
+    }
+
+    /** 宿主退到后台：如果任务还在跑，把当前状态重新上岛。 */
+    fun onHostBackground() {
+        val ctx = appContext ?: return
+        if (!wanted || !enabled || !hyperMode || showing || confirming) return
+        val (title, content, progress) = synchronized(lock) {
+            Triple(lastTitle, lastContent, lastProgress)
+        }
+        update(ctx, title.ifBlank { TITLE_RUNNING }, content.ifBlank { DEFAULT_CONTENT }, progress)
+        Log.i(TAG, "host background; island posted")
+    }
+
     fun finish(success: Boolean, message: String = "") {
         val ctx = appContext ?: return
-        if (!enabled || !showing) return
         val gen = activeGen
         val wasHyper = hyperMode
+        val hadIsland = showing
+        wanted = false
         val title = if (success) "小爱已完成" else "小爱出了点问题"
         val content = when {
             message.isNotBlank() -> message
@@ -252,7 +294,8 @@ object NativeIsland {
             history.clear()
             history.add(content)
         }
-        if (wasHyper) {
+        if (!wasHyper) return
+        if (!HostForeground.isVisible()) {
             HyperIslandClient.post(
                 ctx, title, content, ongoing = false,
                 actions = emptyList(),
@@ -263,12 +306,18 @@ object NativeIsland {
             hyperLinger = true
             hyperMode = false
             scheduleHyperDismiss(ctx, gen, HYPER_LINGER_MS)
+        } else {
+            // 前台不需要结束岛，卡片里已经有结果。
+            if (hadIsland) HyperIslandClient.cancel(ctx)
+            hyperLinger = false
+            hyperMode = false
         }
     }
 
     fun hide() {
         val ctx = appContext ?: return
         activeGen = generation.incrementAndGet()
+        wanted = false
         actionsEnabled = false
         confirming = false
         hyperLinger = false
@@ -289,12 +338,14 @@ object NativeIsland {
     }
 
     private fun update(context: Context, title: String, content: String, progress: Int) {
-        if (!hyperMode) return
-        HyperIslandClient.post(
+        if (!hyperMode || !wanted) return
+        if (HostForeground.isVisible()) return
+        val ok = HyperIslandClient.post(
             context, title, content, ongoing = true,
             actions = buildActions(context), expand = buildExpand(title),
             clearBeforePost = false
         )
+        if (ok) showing = true
     }
 
     private fun buildExpand(title: String): RemoteViews? {

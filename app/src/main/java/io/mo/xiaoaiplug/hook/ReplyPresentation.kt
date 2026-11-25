@@ -46,7 +46,8 @@ internal class ReplyPresentation(
     data class Display(
         val text: String,
         val segments: List<Segment> = emptyList(),
-        val waiting: Boolean = false
+        val waiting: Boolean = false,
+        val running: Boolean = false
     )
 
     private val segments = ArrayList<Segment>()
@@ -151,7 +152,7 @@ internal class ReplyPresentation(
     @Synchronized fun display(fallback: String): Display {
         val body = liveText.trim()
         val waiting = !complete && body.isBlank() && !roundHasBody
-        return Display(body.ifBlank { fallback }, segments.toList(), waiting)
+        return Display(body.ifBlank { fallback }, segments.toList(), waiting, running = !complete)
     }
 
     fun text(fallback: String): String = display(fallback).text

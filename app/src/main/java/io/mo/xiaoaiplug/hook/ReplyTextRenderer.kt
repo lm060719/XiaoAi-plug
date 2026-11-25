@@ -34,6 +34,7 @@ internal object ReplyTextRenderer {
         val trail: LinearLayout,
         val loading: NativeThinkingIndicator?,
         val answer: TextView,
+        val stop: TextView,
         val rows: MutableList<Row>
     )
 
@@ -64,19 +65,25 @@ internal object ReplyTextRenderer {
         answer: TextView,
         display: ReplyPresentation.Display,
         onToggleThinking: (Int) -> Unit,
-        onToggleTool: (Int) -> Unit
+        onToggleTool: (Int) -> Unit,
+        onStop: (() -> Unit)? = null
     ) {
         if (answer.text.toString() != display.text) answer.text = display.text
         answer.visibility = if (display.text.isBlank()) View.GONE else View.VISIBLE
 
         var block = blocks[answer]?.get()
-        if (block == null && display.segments.isEmpty() && !display.waiting) return
+        if (block == null && display.segments.isEmpty() && !display.waiting && !display.running) return
         if (block == null || answer.parent !== block.root) {
             block = createBlock(answer) ?: return
             blocks[answer] = WeakReference(block)
         }
         block.loading?.setWaiting(display.waiting)
-        block.trail.visibility = if (display.segments.isEmpty()) View.GONE else View.VISIBLE
+        block.trail.visibility = if (display.segments.isEmpty() && !display.running) View.GONE else View.VISIBLE
+        block.stop.visibility = if (display.running && onStop != null) View.VISIBLE else View.GONE
+        if (display.running && onStop != null) {
+            styleStop(block.stop, answer)
+            block.stop.setOnClickListener { onStop() }
+        }
         syncRows(block, answer, display.segments, onToggleThinking, onToggleTool)
     }
 
@@ -104,6 +111,18 @@ internal object ReplyTextRenderer {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ))
+        val stop = TextView(context).apply {
+            text = "停止执行"
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            setPadding(0, dp(context, 10), 0, dp(context, 10))
+            visibility = View.GONE
+        }
+        trail.addView(stop, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(context, 6) })
 
         // wrapper 继承原生位置/边距，原 TextView 保留 id 和 ViewHolder 引用。
         parent.removeViewAt(index)
@@ -112,7 +131,7 @@ internal object ReplyTextRenderer {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ))
-        return TranscriptBlock(root, trail, loading, answer, ArrayList())
+        return TranscriptBlock(root, trail, loading, answer, stop, ArrayList())
     }
 
     private fun syncRows(
@@ -346,6 +365,19 @@ internal object ReplyTextRenderer {
         textView.typeface = answer.typeface
         textView.letterSpacing = answer.letterSpacing
         textView.setLineSpacing(dp(textView.context, 2).toFloat(), 1f)
+    }
+
+    /** 执行中的卡片底部停止按钮；完成/失败后自动隐藏。 */
+    private fun styleStop(stop: TextView, answer: TextView) {
+        stop.setTextColor(Color.rgb(255, 107, 107))
+        stop.setTextSize(TypedValue.COMPLEX_UNIT_PX, answer.textSize * 0.9f)
+        stop.typeface = answer.typeface
+        stop.letterSpacing = answer.letterSpacing
+        stop.background = GradientDrawable().apply {
+            cornerRadius = dp(stop.context, 10).toFloat()
+            setColor(Color.argb(20, 255, 107, 107))
+            setStroke(dp(stop.context, 1), Color.argb(60, 255, 107, 107))
+        }
     }
 
     private fun thinkingTitle(segment: ReplyPresentation.Segment.Thinking): String {
