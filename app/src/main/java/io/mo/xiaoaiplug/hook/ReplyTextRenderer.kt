@@ -72,6 +72,12 @@ internal object ReplyTextRenderer {
         answer.visibility = if (display.text.isBlank()) View.GONE else View.VISIBLE
 
         var block = blocks[answer]?.get()
+        if (block != null && answer.parent !== block.root) {
+            // 卡片重新绑定/换容器时，旧 wrapper 必须摘掉；否则旧轨迹和旧停止按钮会和新的一份同时留在界面上。
+            (block.root.parent as? ViewGroup)?.removeView(block.root)
+            blocks.remove(answer)
+            block = null
+        }
         if (block == null && display.segments.isEmpty() && !display.waiting && !display.running) return
         if (block == null || answer.parent !== block.root) {
             block = createBlock(answer) ?: return
@@ -112,11 +118,11 @@ internal object ReplyTextRenderer {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ))
         val stop = TextView(context).apply {
-            text = "停止执行"
-            gravity = Gravity.CENTER
+            text = "停止"
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
-            setPadding(0, dp(context, 10), 0, dp(context, 10))
+            setPadding(0, dp(context, 8), dp(context, 4), dp(context, 8))
             visibility = View.GONE
         }
         trail.addView(stop, LinearLayout.LayoutParams(
@@ -367,17 +373,13 @@ internal object ReplyTextRenderer {
         textView.setLineSpacing(dp(textView.context, 2).toFloat(), 1f)
     }
 
-    /** 执行中的卡片底部停止按钮；完成/失败后自动隐藏。 */
+    /** 执行中的卡片底部停止文字按钮；完成/失败后自动隐藏。 */
     private fun styleStop(stop: TextView, answer: TextView) {
         stop.setTextColor(Color.rgb(255, 107, 107))
         stop.setTextSize(TypedValue.COMPLEX_UNIT_PX, answer.textSize * 0.9f)
         stop.typeface = answer.typeface
         stop.letterSpacing = answer.letterSpacing
-        stop.background = GradientDrawable().apply {
-            cornerRadius = dp(stop.context, 10).toFloat()
-            setColor(Color.argb(20, 255, 107, 107))
-            setStroke(dp(stop.context, 1), Color.argb(60, 255, 107, 107))
-        }
+        stop.background = null
     }
 
     private fun thinkingTitle(segment: ReplyPresentation.Segment.Thinking): String {

@@ -457,6 +457,12 @@ object AiClient {
             val modelAt = System.currentTimeMillis()
             val reply = callModel(config, messages, if (useNative) specs else emptyList(), ctx, sink, forceAnswer)
             steps.add((if (forceAnswer) "模型(收尾)" else "模型") to System.currentTimeMillis() - modelAt)
+            // 用户可能在模型请求期间点了停止；先收口，别再把这一轮的工具执行下去。
+            if (shouldStop()) {
+                sink?.onDiscard()
+                Log.i(TAG, "cancelled by stop action after model call")
+                return CANCELLED_ANSWER
+            }
             val responseText = AiResponseText.fromMessage(reply)
             thinking.update(responseText.thinking)
             val content = responseText.answer

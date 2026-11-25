@@ -126,6 +126,14 @@ internal class ReplyPresentation(
         complete = true
     }
 
+    /** 用户点了停止：立即收口并显示反馈，真正的中断由 IslandTaskControl 走官方停止路径。 */
+    @Synchronized fun onStopping() {
+        finalizeThinking()
+        liveText = "正在停止…"
+        complete = true
+        roundHasBody = true
+    }
+
     @Synchronized fun onCancel() {
         finalizeThinking()
         liveText = ""

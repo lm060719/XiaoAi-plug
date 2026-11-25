@@ -29,7 +29,7 @@
         android:layout_marginTop="4dp"
         android:ellipsize="end"
         android:lineSpacingExtra="2dp"
-        android:maxLines="6"
+        android:maxLines="3"
         android:textColor="#CCFFFFFF"
         android:textSize="13sp" />
 

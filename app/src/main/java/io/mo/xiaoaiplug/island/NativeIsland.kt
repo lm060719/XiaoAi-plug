@@ -197,8 +197,8 @@ object NativeIsland {
     fun showConfirm(id: String, command: String): Boolean {
         val ctx = appContext ?: return false
         if (!enabled || !wanted || !showing || !hyperMode || HostForeground.isVisible()) return false
-        val title = "需要确认"
-        val content = "执行这条命令？\n$command\n\n35 秒内未操作将自动取消"
+        val title = "需要确认（35 秒）"
+        val content = command
         val allow = confirmPending(ctx, id, true)
         val deny = confirmPending(ctx, id, false)
         val actions = listOf(
@@ -352,7 +352,8 @@ object NativeIsland {
         val ctx = appContext
         val stop = if (actionsEnabled && stopCallback != null && ctx != null) stopAction(ctx).actionIntent else null
         val supplement = if (actionsEnabled && supplementCallback != null && ctx != null) supplementAction(ctx).actionIntent else null
-        val content = synchronized(lock) { history.joinToString("\n") }
+        // 展开区只显示最近 3 步，避免内容变长把底部按钮顶出岛的可视范围。
+        val content = synchronized(lock) { history.takeLast(3).joinToString("\n") }
         return IslandExpandView.build(title, content, stop, supplement)
     }
 

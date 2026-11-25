@@ -478,21 +478,12 @@ class HookEntry : IXposedHookLoadPackage {
         }
     }
 
-    /** 回到前台时把正在执行的卡片补到当前会话，用户一进来就能看到进度和停止按钮。 */
+    /** 回到前台时只刷新已存在的任务卡片，不再抢建新卡，避免和宿主卡片重复上屏。 */
     private fun resumeActiveCards() {
         val key = IslandTaskControl.currentKey ?: return
-        ensureActiveCardsRetry(key)
-    }
-
-    /** 卡片容器/Room 卡片经常比 onResume 晚一点就绪，短窗口内多补几次，幂等。 */
-    private fun ensureActiveCardsRetry(key: String) {
-        for (delay in listOf(0L, 500L, 1_500L)) {
-            Handler(Looper.getMainLooper()).postDelayed({
-                if (!replyTurns.isCurrent(key) || !replyTurns.ownsCurrent()) return@postDelayed
-                for (id in utteranceDialogs[key].orEmpty()) {
-                    ensureAnswerCard(id, "正在执行…")
-                }
-            }, delay)
+        if (replyCards.get(key) == null) return
+        for (id in utteranceDialogs[key].orEmpty()) {
+            ensureAnswerCard(id, "正在执行…")
         }
     }
 
@@ -1737,7 +1728,7 @@ class HookEntry : IXposedHookLoadPackage {
                         presentation.toggleTool(index)
                         forceShowToastViewHolder(card, presentation.text(""))
                     },
-                    onStop = stopKey?.let { key -> { IslandTaskControl.cancel(key) } }
+                    onStop = stopKey?.let { key -> { stopTask(key) } }
                 )
             }
             Log.i(TAG, "forceShow: card@${System.identityHashCode(card)} tv set," +
@@ -2620,6 +2611,24 @@ class HookEntry : IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * 官方停止路径：岛上的「停止」和卡片里的停止都走这里。
+     * 先给用户即时反馈，再中断任务、收 TTS、收岛；AI 循环会在下一个检查点收尾。
+     */
+    private fun stopTask(key: String) {
+        val presentation = activeReplyPresentation?.takeIf { it.first == key }?.second
+        presentation?.onStopping()
+        replyCards.get(key)?.let { card ->
+            Handler(Looper.getMainLooper()).post {
+                forceShowToastViewHolder(card, presentation?.text("") ?: "正在停止…")
+            }
+        }
+        stopOurTts()
+        IslandTaskControl.cancel(key)
+        NativeIsland.hide()
+        Log.i(TAG, "stop requested from UI key=$key")
+    }
+
     private fun streamSinkFor(key: String, config: AiConfig): AiClient.StreamSink {
         val showThinking = config.showThinking
         val presentation = ReplyPresentation(showThinking)
@@ -2777,7 +2786,7 @@ class HookEntry : IXposedHookLoadPackage {
                 if (config.islandEnabled && islandCtx != null) {
                     NativeIsland.begin(
                         islandCtx,
-                        onStop = { IslandTaskControl.cancel(key) },
+                        onStop = { stopTask(key) },
                         onSupplement = { text -> IslandTaskControl.supplement(key, text) }
                     )
                 }
@@ -2795,10 +2804,8 @@ class HookEntry : IXposedHookLoadPackage {
                 val appCtx = currentApplicationContext()
                 val sink = streamSinkFor(key, config)
                 for (id in utteranceDialogs[key].orEmpty()) {
-                    ensureAnswerCard(id, "正在执行…")
                     appCtx?.let { InstructionHistory.begin(it, id, "正在执行…") }
                 }
-                ensureActiveCardsRetry(key)
                 val answer = AiClient.chat(
                     config, queryText, appCtx, history, sink,
                     shouldStop = { IslandTaskControl.isCancelled(key) },
