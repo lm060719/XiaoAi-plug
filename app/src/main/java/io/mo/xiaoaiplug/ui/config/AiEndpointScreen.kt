@@ -75,6 +75,26 @@ fun AiEndpointScreen(vm: ConfigViewModel, bottomInset: Dp, onBack: () -> Unit) {
                 )
             }
         }
+        if (provider == AiProvider.OFFICIAL) {
+            item { SmallTitle("官方模型") }
+            item {
+                Card(Modifier.fillMaxWidth(), insideMargin = CardContentPadding) {
+                    Text(
+                        text = "由小爱原生模型回答，模块不接管这一轮：端点、密钥、提示词、工具都不参与，" +
+                            "回答、播报和界面的行为与小爱一致。",
+                        fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                        modifier = Modifier.padding(vertical = 6.dp)
+                    )
+                    Text(
+                        text = "拦截规则、屏幕控制开关、灵动岛等模块功能仍然生效。切回其他服务商即恢复自定义 AI。",
+                        fontSize = MiuixTheme.textStyles.footnote2.fontSize,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+            }
+        } else {
+        // 自定义服务商：完整的端点/提示词/工具设置
         item { SmallTitle("端点") }
         item {
             Card(Modifier.fillMaxWidth(), insideMargin = CardContentPadding) {
@@ -303,6 +323,7 @@ fun AiEndpointScreen(vm: ConfigViewModel, bottomInset: Dp, onBack: () -> Unit) {
                     }
                 }
             }
+        }
         }
     }
 

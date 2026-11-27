@@ -83,7 +83,10 @@ private fun ConfigList(
                 ArrowPreference(
                     title = "AI 接入",
                     summary = if (!config.isUsable) "未配置"
-                    else "${config.aiProvider.label} · ${config.effectiveModel}",
+                    else listOfNotNull(
+                        config.aiProvider.label,
+                        config.effectiveModel.takeIf { it.isNotBlank() }
+                    ).joinToString(" · "),
                     onClick = { onOpen(ConfigRoute.AI) }
                 )
                 ArrowPreference(

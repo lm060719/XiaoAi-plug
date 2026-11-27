@@ -123,7 +123,10 @@ fun HomeScreen(
                     onCheckedChange = { on -> vm.update { it.copy(enabled = on) } },
                     title = "启用替换",
                     summary = if (!config.isUsable) "尚未填写 API Key"
-                    else "${config.aiProvider.label} · ${config.effectiveModel}"
+                    else listOfNotNull(
+                        config.aiProvider.label,
+                        config.effectiveModel.takeIf { it.isNotBlank() }
+                    ).joinToString(" · ")
                 )
                 SwitchPreference(
                     checked = config.speakAnswer,

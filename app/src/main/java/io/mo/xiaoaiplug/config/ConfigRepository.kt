@@ -144,6 +144,7 @@ class ConfigRepository private constructor(context: Context) {
         contextEnabled = true,
         skipTakeoverEnabled = true,
         skipTakeoverPattern = DEFAULT_SKIP_TAKEOVER_PATTERN,
+        keepNativeScreenControl = false,
         autoFixAccessibility = false,
         mcpServersRaw = "",
         visionEnabled = false,

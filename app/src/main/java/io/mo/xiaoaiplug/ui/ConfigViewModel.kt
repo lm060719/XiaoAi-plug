@@ -7,6 +7,7 @@ import io.mo.xiaoaiplug.ModuleStatus
 import io.mo.xiaoaiplug.auto.AccessibilityGuard
 import io.mo.xiaoaiplug.config.AiClient
 import io.mo.xiaoaiplug.config.AiConfig
+import io.mo.xiaoaiplug.config.AiProvider
 import io.mo.xiaoaiplug.config.ConfigRepository
 import io.mo.xiaoaiplug.config.HostControl
 import io.mo.xiaoaiplug.config.LogEntry
@@ -245,6 +246,10 @@ class ConfigViewModel(app: Application) : AndroidViewModel(app) {
     fun fetchModels() {
         if (_modelList.value == ModelListState.Loading) return
         val cfg = config.value
+        if (cfg.aiProvider == AiProvider.OFFICIAL) {
+            _modelList.value = ModelListState.Failed("官方模型由小爱内置提供，无需获取列表")
+            return
+        }
         if (!cfg.isUsable) {
             _modelList.value = ModelListState.Failed("请先填写 API Key")
             return
@@ -303,6 +308,10 @@ class ConfigViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _testState.value = TestState.Running
             val cfg = config.value
+            if (cfg.aiProvider == AiProvider.OFFICIAL) {
+                _testState.value = TestState.Failed("官方模型模式不需要测试连接")
+                return@launch
+            }
             if (!cfg.isUsable) {
                 _testState.value = TestState.Failed("请先填写 API Key")
                 return@launch

@@ -20,10 +20,18 @@ enum class AiProvider(
     OPENAI("openai", "OpenAI 兼容", Wire.OPENAI, "https://api.openai.com/v1", "gpt-4o-mini"),
     ANTHROPIC("anthropic", "Anthropic", Wire.ANTHROPIC, "https://api.anthropic.com/v1", "claude-opus-4-8"),
     XAI("xai", "xAI (Grok)", Wire.OPENAI, "https://api.x.ai/v1", "grok-4"),
-    SILICONFLOW("siliconflow", "硅基流动", Wire.OPENAI, "https://api.siliconflow.cn/v1", "Qwen/Qwen3-8B");
+    SILICONFLOW("siliconflow", "硅基流动", Wire.OPENAI, "https://api.siliconflow.cn/v1", "Qwen/Qwen3-8B"),
+
+    /**
+     * 不替换模型：直接走小爱内置模型的原生回答。
+     *
+     * 选它以后模块不会接管问话，工具链、思考显示、对话记录都不参与；
+     * 适合没有外部 API Key、或只想保留官方回答能力的场景。
+     */
+    OFFICIAL("official", "官方模型（内置）", Wire.NATIVE, "", "");
 
     /** 报文协议。同一种协议下换服务商只是换地址,不用改代码。 */
-    enum class Wire { OPENAI, ANTHROPIC }
+    enum class Wire { OPENAI, ANTHROPIC, NATIVE }
 
     companion object {
         val DEFAULT = OPENAI

@@ -123,6 +123,7 @@ object AiClient {
      * 同步阻塞,放后台线程调。
      */
     fun listModels(config: AiConfig): List<String> {
+        if (config.aiProvider == AiProvider.OFFICIAL) return emptyList()
         val base = config.effectiveEndpoint.trimEnd('/')
             .removeSuffix("/chat/completions")
             .removeSuffix("/messages")
@@ -139,6 +140,7 @@ object AiClient {
                 // 默认一页只有 20 个
                 URL("$base/models?limit=1000")
             }
+            AiProvider.Wire.NATIVE -> return emptyList()
         }
         HttpHeaders.merge(headers, config.customHeaders)
         val text = getText(url, headers).trim()
@@ -790,6 +792,8 @@ object AiClient {
         AiProvider.Wire.ANTHROPIC ->
             if (sink != null) postAnthropicStream(config, messages, specs, sink, noToolCalls)
             else postAnthropic(config, messages, specs, noToolCalls)
+        AiProvider.Wire.NATIVE ->
+            throw IllegalStateException("官方模型由小爱原生回答，不走 AiClient")
     }
 
     private class HttpError(val code: Int, val body: String) : RuntimeException("HTTP $code: $body")

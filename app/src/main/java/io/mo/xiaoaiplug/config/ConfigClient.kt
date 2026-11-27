@@ -48,6 +48,9 @@ data class AiConfig(
     // 正则表达式,命中即跳过接管。留空即使开关开着也不生效(避免空正则误判成"全部匹配"),
     // 且留空时按"用默认"处理,见 [DEFAULT_SKIP_TAKEOVER_PATTERN]。
     val skipTakeoverPattern: String = DEFAULT_SKIP_TAKEOVER_PATTERN,
+    // 保留官方屏幕控制(默认关):命中屏幕操作类问话时完全不接管，交给小爱原生/MiClaw。
+    // 官方的屏幕控制比模块自己的 ui_observe/ui_act 更稳，用户可以选择让官方做。
+    val keepNativeScreenControl: Boolean = false,
     // 无障碍被 MIUI 清后台摘掉后自动写回。见 AccessibilityGuard。
     // **默认关**:它要动系统设置、要 root,不该在用户没点头之前就自己开着。
     val autoFixAccessibility: Boolean = false,
@@ -102,7 +105,7 @@ data class AiConfig(
      * 地址和模型都有默认值兜底了,所以唯一还可能缺的就是密钥 ——
      * 各处"是否已配置"的判断都该问这个,而不是再去看 endpoint 空不空。
      */
-    val isUsable: Boolean get() = apiKey.isNotBlank()
+    val isUsable: Boolean get() = aiProvider == AiProvider.OFFICIAL || apiKey.isNotBlank()
 }
 
 // 放行词默认值:只有说"打开/开启/进入/去..."才跳转
@@ -171,6 +174,7 @@ object ConfigClient {
             // 「从没配置过给默认值、用户手动清空就是空」的区分已经在 ConfigProvider 里做完了
             // (SharedPreferences.getString 的 defValue 只在 key 不存在时生效),这里不用再猜。
             skipTakeoverPattern = result?.getString(ConfigKeys.SKIP_TAKEOVER_PATTERN).orEmpty(),
+            keepNativeScreenControl = result?.getString(ConfigKeys.KEEP_NATIVE_SCREEN_CONTROL) == "true",
             // 注意这里不是「空即开」—— 默认关，只有显式存过 "true" 才算开。
             autoFixAccessibility = autoFixRaw == "true",
             mcpServersRaw = result?.getString(ConfigKeys.MCP_SERVERS).orEmpty(),
@@ -214,6 +218,7 @@ object ConfigClient {
             putString(ConfigKeys.CONTEXT_ENABLED, config.contextEnabled.toString())
             putString(ConfigKeys.SKIP_TAKEOVER_ENABLED, config.skipTakeoverEnabled.toString())
             putString(ConfigKeys.SKIP_TAKEOVER_PATTERN, config.skipTakeoverPattern)
+            putString(ConfigKeys.KEEP_NATIVE_SCREEN_CONTROL, config.keepNativeScreenControl.toString())
             putString(ConfigKeys.AUTO_FIX_ACCESSIBILITY, config.autoFixAccessibility.toString())
             putString(ConfigKeys.MCP_SERVERS, config.mcpServersRaw)
             putString(ConfigKeys.CUSTOM_HEADERS, config.customHeaders)

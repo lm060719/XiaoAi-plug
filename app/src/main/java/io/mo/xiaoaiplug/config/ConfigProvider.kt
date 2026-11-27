@@ -60,6 +60,8 @@ object ConfigKeys {
     // 白名单直通:问话命中这条正则就完全不接管(不起泵、不调模型、不替换),原生行为照旧
     const val SKIP_TAKEOVER_ENABLED = "skip_takeover_enabled"
     const val SKIP_TAKEOVER_PATTERN = "skip_takeover_pattern"
+    // 保留官方屏幕控制：命中屏幕操作类问话时跳过接管
+    const val KEEP_NATIVE_SCREEN_CONTROL = "keep_native_screen_control"
 
     // 无障碍被 MIUI 摘掉后自动写回(见 AccessibilityGuard)。默认开。
     const val AUTO_FIX_ACCESSIBILITY = "auto_fix_accessibility"
@@ -74,7 +76,7 @@ object ConfigKeys {
         SPEAK_ANSWER, SHOW_THINKING, SPEAK_BRIEF, STREAM_SPEECH,
         ENABLED_TOOLS, SHELL_POLICY, USE_NATIVE_TOOLS, CONTEXT_ENABLED,
         CONTEXT_MAX_TURNS, CUSTOM_HEADERS, MAX_TOOL_ROUNDS, VISION_ENABLED, ISLAND_ENABLED,
-        SKIP_TAKEOVER_ENABLED, SKIP_TAKEOVER_PATTERN,
+        SKIP_TAKEOVER_ENABLED, SKIP_TAKEOVER_PATTERN, KEEP_NATIVE_SCREEN_CONTROL,
         AUTO_FIX_ACCESSIBILITY,
         MCP_SERVERS
     )

@@ -12,6 +12,7 @@ import io.mo.xiaoaiplug.island.IslandTaskControl
 import io.mo.xiaoaiplug.island.NativeIsland
 import io.mo.xiaoaiplug.island.ToolConfirmBridge
 import io.mo.xiaoaiplug.config.AiConfig
+import io.mo.xiaoaiplug.config.AiProvider
 import io.mo.xiaoaiplug.config.ChatHistory
 import io.mo.xiaoaiplug.config.ConfigClient
 import io.mo.xiaoaiplug.config.ToolMarkup
@@ -71,6 +72,15 @@ private const val QUICK_SEARCH_PKG = "com.android.quicksearchbox"
 // 兜底话术的特征词。实测这句话分三批落库:拦截**之前**就写了两行、我们写完答案之后
 // 又补写了十来行,所以只按"拦截时刻"开时间窗是挡不住的,得按内容认。
 private val FALLBACK_MARKERS = listOf("只能帮你到这", "请手动操作")
+
+// 「保留官方屏幕控制」的识别：命中这些说法时不接管，让原生 MiClaw/屏幕控制做。
+// 不单认「帮我点」三个字 —— 「帮我点个外卖」不是屏幕操作，不该被这条吞掉。
+private val OFFICIAL_SCREEN_CONTROL = Regex(
+    "(操作|控制)(一下)?(屏幕|界面)|屏幕操作|" +
+        "帮我(点一下|点击一下|点这个|点那个|点这里|点那里|点开|滑动|滑一下|输入|操作)|" +
+        "替我(点一下|点击一下|点这个|点那个|点这里|点那里|点开|滑动|滑一下|输入|操作)|" +
+        "在.{0,20}(应用|界面|屏幕|微信|抖音|淘宝|设置|相册|浏览器).{0,20}(点|点击|滑|滑动|输入|搜索|找到)"
+)
 
 // 「查看类」触发词:命中其一 + 未命中放行词 + 跳转目标是系统设置页 → 拦掉跳转
 private val VIEW_WORDS = listOf(
@@ -207,6 +217,8 @@ class HookEntry : IXposedHookLoadPackage {
     private val replyTurns = ReplyTurns { android.os.SystemClock.elapsedRealtime() }
     private val replyCards = ReplyCards<Any>()
     private val cardSinks = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, WeakReference<Any>>())
+    /** 卡片对象 -> 已加入的 sink（强引用）。同一张卡只能进一个容器，否则同一个模型会被渲染多份。 */
+    private val cardAddedToSink = ConcurrentHashMap<Any, Any>()
     private val replyAddDepth = ThreadLocal.withInitial { 0 }
 
     /** 取(不存在则建)。**写**路径用它 —— 一个 dialogId 第一次出现在哪条 hook 上是不确定的。 */
@@ -712,6 +724,7 @@ class HookEntry : IXposedHookLoadPackage {
                         // 失败话术、然后消息才被我们发出去。查看类当初就是因为这个把泵前移到
                         // 这里的(见 setQueryInfo 那处注释),发消息这条路当时漏打了。
                         if (config != null && config.enabled && config.isUsable &&
+                            config.aiProvider != AiProvider.OFFICIAL &&
                             !isAiTakeoverSkip(text, config)) {
                             replyTurns.claim(turn.key)
                             session(dialogId).takenOver = true
@@ -1026,6 +1039,12 @@ class HookEntry : IXposedHookLoadPackage {
 
     // 判定这句问话是不是命中了"白名单直通"正则:命中就完全不接管,原生行为照旧
     private fun isAiTakeoverSkip(q: String, cfg: AiConfig): Boolean {
+        // 「保留官方屏幕控制」:屏幕操作类问话交给原生 MiClaw,它的界面识别比我们的
+        // ui_act 工具稳。只在开关打开时生效,且只认明确的"在屏幕上点/滑/输入"表述。
+        if (cfg.keepNativeScreenControl && OFFICIAL_SCREEN_CONTROL.containsMatchIn(q)) {
+            Log.i(TAG, "skip takeover (official screen control): ${q.take(40)}")
+            return true
+        }
         if (!cfg.skipTakeoverEnabled) return false
         val pattern = cfg.skipTakeoverPattern
         if (pattern.isBlank()) return false // 空正则不当"匹配所有"处理,避免误配置吞掉全部问话
@@ -1109,7 +1128,8 @@ class HookEntry : IXposedHookLoadPackage {
         val cfg = lastConfig ?: return false
         return NativeActionPolicy.shouldBlock(
             queryAgeMs = System.currentTimeMillis() - lastQueryTime,
-            takenOver = cfg.enabled && cfg.isUsable && replyTurns.ownsCurrent(),
+            takenOver = cfg.enabled && cfg.isUsable && cfg.aiProvider != AiProvider.OFFICIAL &&
+                replyTurns.ownsCurrent(),
             skipTakeover = currentQueryTexts().any { isAiTakeoverSkip(it, cfg) },
             blockViewJump = viewBlockCandidateNow(cfg)
         )
@@ -1120,7 +1140,8 @@ class HookEntry : IXposedHookLoadPackage {
         val cfg = lastConfig ?: return false
         return NativeActionPolicy.shouldBlock(
             queryAgeMs = System.currentTimeMillis() - lastQueryTime,
-            takenOver = cfg.enabled && cfg.isUsable && replyTurns.ownsCurrent(),
+            takenOver = cfg.enabled && cfg.isUsable && cfg.aiProvider != AiProvider.OFFICIAL &&
+                replyTurns.ownsCurrent(),
             skipTakeover = currentQueryTexts().any { isAiTakeoverSkip(it, cfg) },
             blockViewJump = false
         )
@@ -1366,7 +1387,7 @@ class HookEntry : IXposedHookLoadPackage {
         val cfg = lastConfig ?: return false
         if (!cfg.blockWebSearch) return false
         // 只有开了 AI 接管才拦 —— 否则拦掉又没人回答,用户就什么都得不到了
-        if (!cfg.enabled || !cfg.isUsable) return false
+        if (!cfg.enabled || !cfg.isUsable || cfg.aiProvider == AiProvider.OFFICIAL) return false
         if (currentQueryTexts().any { isAiTakeoverSkip(it, cfg) }) return false
         // 问话要足够新,和这次跳转属于同一次交互
         if (System.currentTimeMillis() - lastQueryTime > 12_000L) return false
@@ -1437,8 +1458,11 @@ class HookEntry : IXposedHookLoadPackage {
                                 try {
                                     val replacement = replyCardForSink(cl, c)
                                     if (replacement != null) {
-                                        if (replyAddDepth.get() == 0 && replacement !== c && cardSinks[replacement]?.get() != null) {
-                                            Log.i(TAG, "[reply-ui] skip duplicate source card for ${replyCards.keyFor(replacement)}")
+                                        // 我们自己发起的 addCard（ensureAnswerCard）允许通过；
+                                        // 宿主再把这同一张卡加进另一个容器时必须拒绝，否则一份模型会渲染两次。
+                                        val ownAdd = replacement === c && (replyAddDepth.get() ?: 0) > 0
+                                        if (!ownAdd && cardAddedToSink.putIfAbsent(replacement, param.thisObject) != null) {
+                                            Log.i(TAG, "[reply-ui] skip duplicate card for ${replyCards.keyFor(replacement)}")
                                             param.result = null
                                             return
                                         }
@@ -1458,7 +1482,10 @@ class HookEntry : IXposedHookLoadPackage {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             if (param.getObjectExtra("replyCardAdd") == true) {
                                 replyAddDepth.set(((replyAddDepth.get() ?: 0) - 1).coerceAtLeast(0))
-                                if (param.hasThrowable()) param.args.getOrNull(0)?.let { cardSinks.remove(it) }
+                                if (param.hasThrowable()) param.args.getOrNull(0)?.let {
+                                    cardSinks.remove(it)
+                                    cardAddedToSink.remove(it)
+                                }
                             }
                         }
                     })
@@ -1539,13 +1566,21 @@ class HookEntry : IXposedHookLoadPackage {
                 val text = replyDisplayText(key, s.aiAnswer ?: utteranceAnswers[key] ?: fallback)
                 ourCardTexts[System.identityHashCode(card)] = text
                 card.javaClass.getMethod("updateCardText", String::class.java).invoke(card, cardModelText(text))
-                // 卡片经过 r1 -> t0 两层路由不代表换了容器。已添加的对象不再重复 addCard。
-                if (cardSinks[card]?.get() == null) {
-                    val sink = activeCardSink?.get() ?: resolveFloatManager() ?: return@post
-                    sink.javaClass.getMethod("addCard", cl.loadClass("com.xiaomi.voiceassistant.card.a"))
-                        .invoke(sink, card)
-                    cardSinks[card] = WeakReference(sink)
-                    Log.i(TAG, "[reply-ui] added fallback key=$key card@${System.identityHashCode(card)}")
+                // 同一张卡只能进一个 sink；WeakReference 会因容器短暂不可达而误判，导致同一模型被加两次。
+                val sink = activeCardSink?.get() ?: resolveFloatManager()
+                if (sink != null && cardAddedToSink.putIfAbsent(card, sink) == null) {
+                    replyAddDepth.set((replyAddDepth.get() ?: 0) + 1)
+                    try {
+                        sink.javaClass.getMethod("addCard", cl.loadClass("com.xiaomi.voiceassistant.card.a"))
+                            .invoke(sink, card)
+                        cardSinks[card] = WeakReference(sink)
+                        Log.i(TAG, "[reply-ui] added fallback key=$key card@${System.identityHashCode(card)}")
+                    } catch (t: Throwable) {
+                        cardAddedToSink.remove(card, sink)
+                        throw t
+                    } finally {
+                        replyAddDepth.set(((replyAddDepth.get() ?: 0) - 1).coerceAtLeast(0))
+                    }
                 }
                 forceShowToastViewHolder(card, text)
                 Log.i(TAG, "[reply-ui] text updated key=$key len=${text.length}")
@@ -1941,6 +1976,11 @@ class HookEntry : IXposedHookLoadPackage {
                     // 以下是 AI 文本接管,需要功能启用
                     if (config == null || !config.enabled || !config.isUsable) {
                         return // 未启用 AI 接管,保持原生行为(但跳转拦截仍可生效)
+                    }
+                    // 官方模型模式:一句都不接管,小爱原生回答;上面的问话记录/跳转拦截照旧。
+                    if (config.aiProvider == AiProvider.OFFICIAL) {
+                        Log.i(TAG, "official model mode, keep native answer: $queryText")
+                        return
                     }
                     // 白名单直通:这句命中用户自己配的正则 → 整句都不接管,原生行为原样放行。
                     if (isAiTakeoverSkip(turn.text, config)) {

@@ -77,6 +77,18 @@ fun InterceptScreen(vm: ConfigViewModel, bottomInset: Dp, onBack: () -> Unit) {
                 validate = ::regexError
             )
         }
+
+        item { SmallTitle("屏幕控制") }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                SwitchPreference(
+                    checked = config.keepNativeScreenControl,
+                    onCheckedChange = { on -> vm.update { it.copy(keepNativeScreenControl = on) } },
+                    title = "保留官方屏幕控制",
+                    summary = "「帮我点一下 / 操作屏幕 / 在应用里输入」这类交给小爱原生处理，比模块的屏幕工具更准"
+                )
+            }
+        }
     }
 }
 
