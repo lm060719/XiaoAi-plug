@@ -6,8 +6,9 @@ import org.luckypray.dexkit.DexKitBridge
 object DexProbe {
     @JvmStatic
     fun main(args: Array<String>) {
-        require(args.size == 2) { "Usage: DexProbe <apkPath> <absolute libdexkit.so path>" }
-        System.load(args[1])
+        // app_process 启动前将调试版 libdexkit.so 所在目录加入 LD_LIBRARY_PATH。
+        require(args.size == 1) { "Usage: DexProbe <apkPath> (libdexkit.so on LD_LIBRARY_PATH)" }
+        System.loadLibrary("dexkit")
         val result = DexKitBridge.create(args[0]).use { DexFingerprints.scan(it, TargetSymbols()) }
         println(result.diagnosticText())
         println("DEX_PROBE_RESULT ${result.matchedCount}/${DexScanResult.REQUIRED_KEYS.size} complete=${result.cacheable}")

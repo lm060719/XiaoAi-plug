@@ -11,6 +11,8 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import io.mo.xiaoaiplug.vision.VisionGate
 
 /**
  * 无障碍服务:代替用户操作别的应用的界面。
@@ -261,19 +263,25 @@ class UiAutoService : AccessibilityService() {
         p != null && p != VOICE_ASSIST && p != SELF_PKG &&
             !p.startsWith("com.android.systemui") && !p.startsWith("miui.systemui")
 
-    /** 当前前台应用包名。给视觉隐私闸用(不给模型)。 */
-    fun foregroundPackage(): String? = foregroundRoot()?.packageName?.toString()
+    /** 同一棵树检查包名、密码和验证码。节点读取不完整时拒绝截图。 */
+    fun screenshotRefusal(): String? {
+        val root = foregroundRoot() ?: return VisionGate.UNAVAILABLE
+        val pkg = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return VisionGate.UNAVAILABLE
+        if (UiPolicy.isSensitivePackage(pkg)) return UiPolicy.sensitiveAppRefusal(pkg)
+        return inspectScreen(root, 0)
+    }
 
-    /** 前台窗口里是否有密码框。给视觉隐私闸用。 */
-    fun hasPasswordField(): Boolean = containsPassword(foregroundRoot(), 0)
-
-    private fun containsPassword(node: AccessibilityNodeInfo?, depth: Int): Boolean {
-        if (node == null || depth > 40) return false
-        if (node.isPassword) return true
+    private fun inspectScreen(node: AccessibilityNodeInfo, depth: Int): String? {
+        if (depth > 40) return VisionGate.UNAVAILABLE
+        if (node.isPassword) return "error: 当前页面有密码框，已拦截截图。"
+        if (UiPolicy.hasVerificationCode(node.text) || UiPolicy.hasVerificationCode(node.hintText) ||
+            UiPolicy.hasVerificationCode(node.contentDescription) || UiPolicy.hasVerificationCode(node.viewIdResourceName)
+        ) return "error: 当前页面可能包含验证码，已拦截截图。"
         for (i in 0 until node.childCount) {
-            if (containsPassword(node.getChild(i), depth + 1)) return true
+            val child = node.getChild(i) ?: return VisionGate.UNAVAILABLE
+            inspectScreen(child, depth + 1)?.let { return it }
         }
-        return false
+        return null
     }
 
     /** 小爱的对话窗此刻是否压在最上面(坐标点击会点到它身上)。 */
@@ -352,8 +360,14 @@ class UiAutoService : AccessibilityService() {
                 }
                 UiPolicy.Element(kind, label, state)
             }
-            n.isCheckable -> UiPolicy.Element(kind, UiPolicy.cleanLabel(own.ifEmpty { childText(n) }),
-                if (n.isChecked) "已开" else "已关")
+            n.isCheckable -> {
+                val state = when (AccessibilityNodeInfoCompat.wrap(n).checked) {
+                    AccessibilityNodeInfoCompat.CHECKED_STATE_TRUE -> "已开"
+                    AccessibilityNodeInfoCompat.CHECKED_STATE_PARTIAL -> "部分选中"
+                    else -> "已关"
+                }
+                UiPolicy.Element(kind, UiPolicy.cleanLabel(own.ifEmpty { childText(n) }), state)
+            }
             // 可滚动区域不拼子项文字:它的子项会各自列出,拼进来只会让"按文字找蓝牙"
             // 匹配到整块列表(真机上就是这样点到了列表中间、按坐标点在了小爱悬浮层上)。
             n.isScrollable -> UiPolicy.Element(kind, UiPolicy.cleanLabel(own.ifEmpty { idLabel(n) }))

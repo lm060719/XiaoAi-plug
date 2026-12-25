@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.mo.xiaoaiplug.ui.ConfigViewModel
+import io.mo.xiaoaiplug.ui.openExternalActivity
 import io.mo.xiaoaiplug.ui.nav.CardContentPadding
 import io.mo.xiaoaiplug.ui.nav.PageScaffold
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -77,12 +78,7 @@ fun HomeScreen(
                     // 先让 vm 自己修(root / WRITE_SECURE_SETTINGS),修不动才跳设置页。
                     action = if (status.accessibilityOn) null else ({
                         vm.repairAccessibility {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
+                            context.openExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         }
                     })
                 )

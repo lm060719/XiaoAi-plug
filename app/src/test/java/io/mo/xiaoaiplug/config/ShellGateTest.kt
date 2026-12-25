@@ -136,6 +136,9 @@ class ShellGateTest {
         "rm -rf /data",
         "rm -fr /system/",
         "rm -r /sdcard",
+        "rm -rf /storage/emulated/0",
+        "rm -r /storage/self/primary/*",
+        "rm -rf /mnt/sdcard",
         "rm -rf /data/*",
         "rm --recursive /vendor",
         "getprop x; rm -rf /data",                  // 串在只读后面也要抓到

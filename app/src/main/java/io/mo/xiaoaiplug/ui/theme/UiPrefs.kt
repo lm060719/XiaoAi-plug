@@ -1,5 +1,6 @@
 package io.mo.xiaoaiplug.ui.theme
 
+import androidx.core.content.edit
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,16 +52,16 @@ class UiPrefs private constructor(context: Context) {
 
     fun setDarkMode(mode: DarkMode) {
         _darkMode.value = mode
-        prefs.edit().putString(KEY_DARK_MODE, mode.name).apply()
+        prefs.edit { putString(KEY_DARK_MODE, mode.name) }
     }
 
     fun setAccent(accent: AccentColor) {
         _accent.value = accent
-        prefs.edit().putString(KEY_ACCENT, accent.name).apply()
+        prefs.edit { putString(KEY_ACCENT, accent.name) }
     }
 
     fun setAutoCheckUpdate(enabled: Boolean) {
         _autoCheckUpdate.value = enabled
-        prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATE, enabled).apply()
+        prefs.edit { putBoolean(KEY_AUTO_CHECK_UPDATE, enabled) }
     }
 }

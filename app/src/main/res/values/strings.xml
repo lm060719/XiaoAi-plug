@@ -12,4 +12,6 @@
         <!-- 只用来放行 HyperIsland 岛广播的 SEND_ISLAND 权限给本模块/超级小爱，见 hookHyperIslandTrust -->
         <item>com.android.systemui</item>
     </string-array>
+    <string name="island_supplement">引导</string>
+    <string name="island_stop">停止</string>
 </resources>

@@ -11,27 +11,32 @@ import android.os.Looper
 import android.util.Log
 import android.util.TypedValue
 import android.view.ViewGroup
-import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 「询问」策略下，工具线程在这里等用户确认执行。
  *
  * 前台：挂在宿主 Activity 上的 AlertDialog，不拉起插件 app、不显示岛；
- * 后台：复用正在显示的超级岛，按钮临时变成「执行 / 取消」。
+ * 后台：复用正在显示的超级岛，按钮临时变成「查看 / 取消」。
  */
 object ToolConfirmBridge {
 
     private const val TAG = "XiaoAiProbe"
     private const val TIMEOUT_MS = 35_000L
-    private const val DIALOG_TIMEOUT_MS = 30_000L
+    private class Request(val command: String) {
+        val id = UUID.randomUUID().toString()
+        val decision = CompletableFuture<Boolean>()
+        val shown = AtomicBoolean()
+    }
 
-    private val pending = ConcurrentHashMap<String, CompletableFuture<Boolean>>()
+    private val pending = AtomicReference<Request?>()
     private val gate = Any()
     @Volatile private var receiver: BroadcastReceiver? = null
 
@@ -40,28 +45,29 @@ object ToolConfirmBridge {
         val ctx = context ?: return false
         ensureReceiver(ctx)
         return synchronized(gate) {
-            val id = UUID.randomUUID().toString()
-            val decision = CompletableFuture<Boolean>()
-            pending[id] = decision
-            val activity = if (HostForeground.isVisible()) HostForeground.currentActivity() else null
-            val island = if (activity == null) NativeIsland.showConfirm(id, command) else false
-            if (activity == null && !island) {
-                pending.remove(id)
-                Log.w(TAG, "tool confirm UI unavailable; command denied")
-                return false
-            }
-            if (activity != null) {
-                showForegroundDialog(activity, command, decision)
-            }
+            if (Thread.currentThread().isInterrupted) return false
+            val request = Request(command)
+            pending.set(request)
+            var island = false
             var timedOut = false
             val allowed = try {
-                decision.get(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            } catch (t: Throwable) {
+                val activity = HostForeground.currentActivity()
+                if (activity != null) {
+                    onHostResumed(activity)
+                } else {
+                    island = NativeIsland.showConfirm(request.id, command)
+                    if (!island) return false
+                }
+                request.decision.get(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            } catch (_: TimeoutException) {
                 timedOut = true
-                Log.w(TAG, "tool confirm timed out: $command")
                 false
             } finally {
-                pending.remove(id)
+                pending.compareAndSet(request, null)
+                request.decision.complete(false)
             }
             if (island) {
                 NativeIsland.endConfirm(
@@ -76,6 +82,12 @@ object ToolConfirmBridge {
         }
     }
 
+    fun onHostResumed(activity: android.app.Activity) {
+        val request = pending.get() ?: return
+        if (!request.shown.compareAndSet(false, true)) return
+        showForegroundDialog(activity, request.command, request.decision)
+    }
+
     /** 前台确认挂在宿主 Activity 上；不会把插件 app 或别的任务带到前台。 */
     private fun showForegroundDialog(
         activity: android.app.Activity,
@@ -84,7 +96,7 @@ object ToolConfirmBridge {
     ) {
         Handler(Looper.getMainLooper()).post {
             try {
-                if (activity.isFinishing) {
+                if (decision.isDone || activity.isFinishing || activity.isDestroyed) {
                     decision.complete(false)
                     return@post
                 }
@@ -103,35 +115,20 @@ object ToolConfirmBridge {
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ))
                 }
-                val hint = TextView(activity).apply {
-                    text = "35 秒内未操作将自动取消"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setPadding(dp(24), 0, dp(24), dp(8))
-                }
-                val body = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(scroll, LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(220)
-                    ))
-                    addView(hint)
-                }
                 val dialog = AlertDialog.Builder(activity)
                     .setTitle("执行 shell 命令？")
-                    .setView(body)
+                    .setView(scroll)
                     .setPositiveButton("执行") { _, _ -> decision.complete(true) }
                     .setNegativeButton("取消") { _, _ -> decision.complete(false) }
                     .setOnCancelListener { decision.complete(false) }
                     .create()
-                val timeout = Runnable {
-                    decision.complete(false)
-                    if (dialog.isShowing) dialog.dismiss()
-                }
-                dialog.setOnDismissListener {
-                    Handler(Looper.getMainLooper()).removeCallbacks(timeout)
-                    decision.complete(false)
-                }
+                dialog.setOnDismissListener { decision.complete(false) }
                 dialog.show()
-                Handler(Looper.getMainLooper()).postDelayed(timeout, DIALOG_TIMEOUT_MS)
+                decision.whenComplete { _, _ ->
+                    Handler(Looper.getMainLooper()).post {
+                        if (dialog.isShowing) dialog.dismiss()
+                    }
+                }
             } catch (t: Throwable) {
                 Log.w(TAG, "foreground confirm dialog failed: $t")
                 decision.complete(false)
@@ -148,13 +145,12 @@ object ToolConfirmBridge {
                 override fun onReceive(c: Context?, intent: Intent?) {
                     if (intent?.action != ToolConfirmIntents.ACTION_RESULT_LOCAL) return
                     val id = intent.getStringExtra(ToolConfirmIntents.KEY_ID) ?: return
-                    val allow = intent.getBooleanExtra(ToolConfirmIntents.KEY_ALLOW, false)
-                    pending.remove(id)?.complete(allow)
+                    pending.get()?.takeIf { it.id == id }?.decision?.complete(false)
                 }
             }
             try {
                 // 岛按钮的 PendingIntent 由宿主进程创建，进程内接收即可；
-                // 不对外导出，别的应用伪造不了「执行」。
+                // 只接收取消请求。
                 app.registerReceiver(
                     current,
                     IntentFilter(ToolConfirmIntents.ACTION_RESULT_LOCAL),

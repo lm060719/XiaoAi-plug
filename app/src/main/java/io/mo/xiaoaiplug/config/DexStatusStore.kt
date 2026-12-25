@@ -2,6 +2,7 @@ package io.mo.xiaoaiplug.config
 
 import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import io.mo.xiaoaiplug.hook.dex.DexCacheArtifact
 import org.json.JSONObject
 
@@ -64,7 +65,7 @@ internal class DexStatusStore(private val context: Context) {
         val saved = edit.commit()
         if (saved && decision.replaceReport && extras.getString("source").orEmpty().contains("DexKit")) {
             // Reporting remains successful even if the optional activity log cannot be written.
-            runCatching {
+            try {
                 LogStore.get(context).append(LogEntry(
                     time = System.currentTimeMillis(), type = LogEntry.TYPE_TOOL,
                     title = "自适应符号扫描 (DexKit)",
@@ -72,6 +73,8 @@ internal class DexStatusStore(private val context: Context) {
                         extras.getString("diagnostic").orEmpty(),
                     durationMs = extras.getLong("duration"), ok = extras.getBoolean("cacheable")
                 ))
+            } catch (e: Exception) {
+                Log.w("DexStatusStore", "Failed to append optional scan log", e)
             }
         }
         return Bundle().apply { putBoolean("ok", saved) }

@@ -45,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -72,7 +74,6 @@ import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 private val DialogShape = RoundedCornerShape(28.dp)
 
@@ -92,7 +93,7 @@ fun DexSymbolsDialog(
     val surfaceColor = MiuixTheme.colorScheme.surface
     val cardTint = if (isGlass) surfaceColor.copy(alpha = if (isDark) 0.65f else 0.7f) else surfaceColor
     val rimColor = if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.08f)
-    val maxCardHeight = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
+    val maxCardHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() * 0.82f }
 
     var searchKeyword by remember { mutableStateOf("") }
 
@@ -257,7 +258,7 @@ fun DexSymbolsDialog(
 
                                 val sourceText = if (isScanning) "后台扫描中" else dexStatus.source.ifBlank { "尚未扫描" }
                                 val timeText = if (dexStatus.time > 0) {
-                                    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(dexStatus.time))
+                                    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", LocalConfiguration.current.locales[0]).format(Date(dexStatus.time))
                                 } else "待小爱首次运行同步"
 
                                 Text(
@@ -401,7 +402,7 @@ private fun SymbolItemRow(
                 color = MiuixTheme.colorScheme.onBackgroundVariant
             )
             if (!scan?.detail.isNullOrBlank()) Text(
-                text = scan!!.detail,
+                text = scan.detail,
                 fontSize = 10.sp,
                 color = MiuixTheme.colorScheme.onBackgroundVariant
             )

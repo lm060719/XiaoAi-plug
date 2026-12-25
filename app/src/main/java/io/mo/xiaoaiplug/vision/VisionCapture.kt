@@ -2,6 +2,7 @@ package io.mo.xiaoaiplug.vision
 
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.core.graphics.get
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.os.SystemClock
@@ -17,11 +18,13 @@ import java.util.concurrent.TimeUnit
  * 走 `su -c screencap`，所以**超级小爱本身要在 root 管理器里授权**（和 run_shell 同一个前提）。
  * 只在小爱进程里跑；模块 UI 进程不参与。
  */
-object VisionCapture {
+class VisionCapture {
+    private companion object {
 
-    private const val TAG = "XiaoAiVision"
-    private const val DEFAULT_MAX_EDGE = 1080
-    private const val DEFAULT_QUALITY = 70
+        const val TAG = "XiaoAiVision"
+        const val DEFAULT_MAX_EDGE = 1080
+        const val DEFAULT_QUALITY = 70
+    }
 
     data class Shot(
         val base64: String,
@@ -47,7 +50,7 @@ object VisionCapture {
         diff: Boolean = false
     ): Shot {
         val started = SystemClock.elapsedRealtime()
-        val file = File(ctx.cacheDir, "vision_${System.currentTimeMillis()}.png")
+        val file = File.createTempFile("vision_", ".png", ctx.cacheDir)
         try {
             if (!screencap(file)) {
                 error("截图失败：screencap 没有权限。请到 root 管理器里给超级小爱授权后再试。")
@@ -93,7 +96,7 @@ object VisionCapture {
             val width = scaled.width
             val height = scaled.height
             if (scaled !== base) scaled.recycle()
-            if (crop != null) crop.recycle()
+            if (crop != null && crop !== full) crop.recycle()
 
             return Shot(
                 base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
@@ -171,7 +174,7 @@ object VisionCapture {
         while (y < cur.height) {
             var x = 0
             while (x < cur.width) {
-                if (prev.getPixel(x, y) != cur.getPixel(x, y)) {
+                if (prev[x, y] != cur[x, y]) {
                     if (x < left) left = x
                     if (y < top) top = y
                     if (x > right) right = x

@@ -48,7 +48,7 @@
             android:minWidth="64dp"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
-            android:text="引导"
+            android:text="@string/island_supplement"
             android:textAllCaps="false"
             android:textColor="#FF7FB2FF"
             android:textSize="14sp" />
@@ -61,7 +61,7 @@
             android:minWidth="64dp"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
-            android:text="停止"
+            android:text="@string/island_stop"
             android:textAllCaps="false"
             android:textColor="#FFFF6B6B"
             android:textSize="14sp" />

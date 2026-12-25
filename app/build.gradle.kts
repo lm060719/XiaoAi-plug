@@ -14,9 +14,9 @@ android {
         applicationId = "io.mo.xiaoaiplug"
         // miuix-blur 要求 minSdk 33（模糊靠 RenderEffect，低版本拿不到「液态玻璃」质感）。
         minSdk = 33
-        targetSdk = 36
-        versionCode = 11
-        versionName = "1.1.1.1"
+        targetSdk = 37
+        versionCode = 15
+        versionName = "1.1.1.5"
 
         ndk {
             abiFilters.addAll(listOf("arm64-v8a"))
@@ -97,6 +97,6 @@ dependencies {
     // 是全项目最不该被悄悄改坏的一段,必须有回归保护。
     testImplementation(libs.junit)
     // Real JSON codec for cache-corruption and cross-process handoff regression tests.
-    testImplementation("org.json:json:20240303")
+    testImplementation(libs.json)
 }
 

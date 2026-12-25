@@ -26,8 +26,6 @@ object IslandExpandView {
         val rv = RemoteViews(IslandIntents.SELF_PACKAGE, R.layout.island_expand)
         rv.setTextViewText(R.id.island_title, title)
         rv.setTextViewText(R.id.island_content, content)
-        rv.setTextViewText(R.id.island_supplement, "引导")
-        rv.setTextViewText(R.id.island_stop, "停止")
         if (stop != null) {
             rv.setOnClickPendingIntent(R.id.island_stop, stop)
         } else {
@@ -44,20 +42,20 @@ object IslandExpandView {
         null
     }
 
-    /** 「询问」策略：左蓝色按钮执行，右红色按钮取消。 */
+    /** 「询问」策略：左蓝色按钮查看完整命令，右红色按钮取消。 */
     fun buildConfirm(
         title: String,
         content: String,
-        allow: PendingIntent?,
+        review: PendingIntent?,
         deny: PendingIntent?
     ): RemoteViews? = try {
         val rv = RemoteViews(IslandIntents.SELF_PACKAGE, R.layout.island_expand)
         rv.setTextViewText(R.id.island_title, title)
         rv.setTextViewText(R.id.island_content, content)
-        rv.setTextViewText(R.id.island_supplement, "执行")
+        rv.setTextViewText(R.id.island_supplement, "查看")
         rv.setTextViewText(R.id.island_stop, "取消")
-        if (allow != null) {
-            rv.setOnClickPendingIntent(R.id.island_supplement, allow)
+        if (review != null) {
+            rv.setOnClickPendingIntent(R.id.island_supplement, review)
         } else {
             rv.setViewVisibility(R.id.island_supplement, View.GONE)
         }

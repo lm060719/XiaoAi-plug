@@ -107,12 +107,6 @@ class UpdateViewModel(app: Application) : AndroidViewModel(app) {
         val url = _pending.value?.downloadUrl
         _pending.value = null
         if (url.isNullOrBlank()) return
-        // 没装浏览器 / 被策略拦掉都会抛 ActivityNotFoundException，不值当崩掉界面
-        runCatching {
-            getApplication<Application>().startActivity(
-                Intent(Intent.ACTION_VIEW, url.toUri())
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }
+        getApplication<Application>().openExternalActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
     }
 }

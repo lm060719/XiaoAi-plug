@@ -2,6 +2,7 @@ package io.mo.xiaoaiplug.config
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Bundle
 import java.util.concurrent.Executors
 
@@ -17,7 +18,7 @@ import java.util.concurrent.Executors
  */
 object LogClient {
 
-    private val uri: Uri = Uri.parse("content://${ConfigProvider.AUTHORITY}")
+    private val uri: Uri = "content://${ConfigProvider.AUTHORITY}".toUri()
 
     private val writer = Executors.newSingleThreadExecutor { r ->
         Thread(r, "xiaoai-log").apply {

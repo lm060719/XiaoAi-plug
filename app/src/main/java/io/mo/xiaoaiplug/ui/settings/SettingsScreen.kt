@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.mo.xiaoaiplug.ui.ConfigViewModel
+import io.mo.xiaoaiplug.ui.openExternalActivity
 import io.mo.xiaoaiplug.ui.ManualCheck
 import io.mo.xiaoaiplug.ui.UpdateViewModel
 import io.mo.xiaoaiplug.island.NativeIsland
@@ -197,14 +198,7 @@ fun SettingsScreen(
                         // clip 要在 clickable 之前，否则水波纹是方的、会溢出卡片圆角。
                         .clip(RoundedCornerShape(8.dp))
                         .clickable {
-                            // 没装浏览器 / 被策略拦掉都会抛 ActivityNotFoundException，
-                            // 这只是个跳转，崩掉设置页不值当。
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, SOURCE_URL.toUri())
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
+                            context.openExternalActivity(Intent(Intent.ACTION_VIEW, SOURCE_URL.toUri()))
                         }
                         .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically

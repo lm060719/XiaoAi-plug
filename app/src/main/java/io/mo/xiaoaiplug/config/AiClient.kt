@@ -3,15 +3,13 @@ package io.mo.xiaoaiplug.config
 import android.content.Context
 import android.util.Log
 import io.mo.xiaoaiplug.island.NativeIsland
-import io.mo.xiaoaiplug.vision.VisionGate
-import io.mo.xiaoaiplug.vision.VisionStore
+import io.mo.xiaoaiplug.vision.VisionCapture
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 /**
  * AI 客户端 + 工具执行循环。支持 OpenAI 兼容(含 xAI、硅基流动)和 Anthropic 两种报文。
@@ -73,7 +71,7 @@ object AiClient {
     private data class Call(val name: String, val args: JSONObject, val id: String?)
 
     /** 一次工具执行:结果 + 耗时。 */
-    private data class ToolRun(val result: String, val durationMs: Long)
+    private data class ToolRun(val result: String, val durationMs: Long, val image: String? = null)
 
     /**
      * 「这轮没答上来」的软失败答案。
@@ -365,8 +363,7 @@ object AiClient {
         steps: MutableList<Pair<String, Long>>,
         thinking: ThinkingTrace
     ): String {
-        // screen_shot 在工具线程里读这个开关;每轮对话开始时和配置同步一次。
-        VisionGate.enabled = config.visionEnabled
+        val capture = if (config.visionEnabled) VisionCapture() else null
         val specs = Tools.allSpecs(config.enabledTools, config.mcpServers)
         val useNative = config.useNativeTools && nativeToolsSupported && specs.isNotEmpty()
         // 模型说"我没有这个能力"时,必须能一眼分清是**没给它工具**还是**给了它没用** ——
@@ -522,8 +519,9 @@ object AiClient {
             val toolAt = System.currentTimeMillis()
             val runs = runCallsParallel(
                 calls, ctx, iter, allowMutating, config.effectiveShellPolicy,
-                config.mcpServers, confirmShell
+                config.mcpServers, confirmShell, shouldStop, capture
             )
+            if (shouldStop()) return CANCELLED_ANSWER
             steps.add(
                 (if (calls.size == 1) "工具" else "工具×${calls.size}")
                         to System.currentTimeMillis() - toolAt
@@ -534,10 +532,11 @@ object AiClient {
             // 超级岛:第 3 轮工具之后才开始显示百分比,前两轮保持"正在理解你的问题…"
             NativeIsland.progress(iter + 1, maxRounds)
 
-            val imageIds = results.flatMap { VisionStore.extractIds(it) }.distinct()
+            val images = runs.mapNotNull { it.image }
             if (calls.any { it.id != null }) {
                 // 原生协议:每个调用一条 role=tool 消息
-                for ((call, result) in calls.zip(results)) {
+                for ((call, run) in calls.zip(runs)) {
+                    val result = toolContent(config.aiProvider.wire, run.result, run.image)
                     messages.put(
                         JSONObject()
                             .put("role", "tool")
@@ -548,16 +547,13 @@ object AiClient {
                 }
                 // OpenAI 的 tool 消息只支持文本：截图另起一条 user 消息。
                 // Anthropic 的图片会在 anthropicRequest 里塞进对应的 tool_result，不用这条。
-                if (imageIds.isNotEmpty() && config.aiProvider.wire == AiProvider.Wire.OPENAI) {
+                if (images.isNotEmpty() && config.aiProvider.wire == AiProvider.Wire.OPENAI) {
                     val content = JSONArray()
                     content.put(
                         JSONObject().put("type", "text")
                             .put("text", "（以下是本轮工具返回的截图，供你查看。）")
                     )
-                    for (id in imageIds) {
-                        val b64 = VisionStore.get(id) ?: continue
-                        content.put(openAiImageBlock(b64))
-                    }
+                    for (b64 in images) content.put(openAiImageBlock(b64))
                     if (content.length() > 1) {
                         messages.put(JSONObject().put("role", "user").put("content", content))
                     }
@@ -570,14 +566,11 @@ object AiClient {
                         .append(JSONObject().put("name", call.name).put("content", result))
                         .append("\n</tool_response>\n")
                 }
-                val content: Any = if (imageIds.isEmpty()) {
+                val content: Any = if (images.isEmpty()) {
                     sb.toString()
                 } else {
                     JSONArray().put(JSONObject().put("type", "text").put("text", sb.toString())).apply {
-                        for (id in imageIds) {
-                            val b64 = VisionStore.get(id) ?: continue
-                            put(openAiImageBlock(b64))
-                        }
+                        for (b64 in images) put(openAiImageBlock(b64))
                     }
                 }
                 messages.put(JSONObject().put("role", "user").put("content", content))
@@ -592,39 +585,25 @@ object AiClient {
     private fun runCallsParallel(
         calls: List<Call>, ctx: Context?, iter: Int, allowMutating: () -> Boolean,
         shellPolicy: Tools.ShellPolicy,
-        mcpServers: List<McpServerConfig> = emptyList(),
-        confirmShell: (String) -> Boolean = { false }
+        mcpServers: List<McpServerConfig>,
+        confirmShell: (String) -> Boolean,
+        shouldStop: () -> Boolean,
+        capture: VisionCapture?
     ): List<ToolRun> {
-        if (calls.size == 1) {
-            val c = calls[0]
-            val t0 = System.currentTimeMillis()
-            val r = Tools.execute(
-                c.name, c.args, ctx, allowMutating(), shellPolicy, mcpServers, confirmShell
+        val start = System.currentTimeMillis()
+        return runToolBatch(toolPool, calls, shouldStop, onFailure = { call, error ->
+            val msg = "error: 工具 ${call.name} 执行失败: $error"
+            LogClient.error(ctx, "工具超时/失败: ${call.name}", msg)
+            ToolRun(msg, System.currentTimeMillis() - start)
+        }) { call, stopped ->
+            var image: String? = null
+            val result = Tools.execute(
+                call.name, call.args, ctx, allowMutating, stopped, capture, { image = it },
+                shellPolicy, mcpServers, confirmShell
             )
-            val took = System.currentTimeMillis() - t0
-            logCall(iter, c, took, r, ctx)
-            return listOf(ToolRun(r, took))
-        }
-        val starts = LongArray(calls.size) { System.currentTimeMillis() }
-        val futures = calls.mapIndexed { index, c ->
-            val t0 = starts[index]
-            toolPool.submit<ToolRun> {
-                val r = Tools.execute(
-                    c.name, c.args, ctx, allowMutating(), shellPolicy, mcpServers, confirmShell
-                )
-                val took = System.currentTimeMillis() - t0
-                logCall(iter, c, took, r, ctx)
-                ToolRun(r, took)
-            }
-        }
-        return futures.mapIndexed { i, f ->
-            try {
-                f.get(40, TimeUnit.SECONDS)
-            } catch (t: Throwable) {
-                val msg = "error: 工具 ${calls[i].name} 执行失败: $t"
-                LogClient.error(ctx, "工具超时/失败: ${calls[i].name}", msg)
-                ToolRun(msg, (System.currentTimeMillis() - starts[i]).coerceAtLeast(0))
-            }
+            val took = System.currentTimeMillis() - start
+            logCall(iter, call, took, result, ctx)
+            ToolRun(result, took, image)
         }
     }
 
@@ -895,18 +874,7 @@ object AiClient {
                     system.append(m.optString("content"))
                 }
                 "tool" -> {
-                    val text = m.optString("content")
-                    val ids = VisionStore.extractIds(text)
-                    // Anthropic 的 tool_result 支持 content 数组，截图直接放在工具结果里，
-                    // 比另起一条 user 消息更稳(连续 user 有的代理端点不收)。
-                    val content: Any = if (ids.isEmpty()) text else {
-                        val blocks = JSONArray().put(JSONObject().put("type", "text").put("text", text))
-                        for (id in ids) {
-                            val b64 = VisionStore.get(id) ?: continue
-                            blocks.put(anthropicImageBlock(b64))
-                        }
-                        blocks
-                    }
+                    val content = m.get("content")
                     val block = JSONObject()
                         .put("type", "tool_result")
                         .put("tool_use_id", m.optString("tool_call_id", m.optString("name")))
@@ -1024,6 +992,13 @@ object AiClient {
         }
         return JSONObject().put("role", "assistant").put("content", blocks)
     }
+
+    /** 只使用本次工具返回的附件，普通文本永远不解析为图片引用。 */
+    internal fun toolContent(wire: AiProvider.Wire, text: String, image: String?): Any =
+        if (wire == AiProvider.Wire.ANTHROPIC && image != null) {
+            JSONArray().put(JSONObject().put("type", "text").put("text", text))
+                .put(anthropicImageBlock(image))
+        } else text
 
     private fun openAiImageBlock(base64: String): JSONObject =
         JSONObject()

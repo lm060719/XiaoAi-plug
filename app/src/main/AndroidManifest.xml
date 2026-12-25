@@ -29,6 +29,8 @@
     <application
         android:label="@string/app_name"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher">
@@ -57,9 +59,11 @@
             </intent-filter>
         </activity>
 
+        <!-- 小爱和插件签名不同。ConfigProvider.call 按 Binder 调用方和方法白名单授权。 -->
         <provider
             android:name=".config.ConfigProvider"
             android:authorities="io.mo.xiaoaiplug.config"
+            tools:ignore="ExportedContentProvider"
             android:exported="true" />
 
         <!-- 岛上的「补充」按钮/通知回复打开它；文本通过签名权限的广播交给宿主进程。 -->

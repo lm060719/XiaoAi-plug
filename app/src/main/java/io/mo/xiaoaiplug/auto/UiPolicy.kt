@@ -14,6 +14,14 @@ import java.util.Locale
  */
 internal object UiPolicy {
 
+    private val verificationCode = Regex(
+        """验证码|驗證碼|校验码|动态(?:码|口令|密码)|短信码|安全码|一次性(?:密码|口令)|(?<![a-z0-9])(?:otp|totp|2fa)(?![a-z0-9])|(?:verification|security|login|sms|auth|verify|one[ -]?time)[ _-]*(?:code|password|pin)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun hasVerificationCode(value: CharSequence?): Boolean =
+        value != null && verificationCode.containsMatchIn(value)
+
     /** 明确点名的敏感应用。关键词规则([isSensitivePackage])兜不住的放这里。 */
     private val SENSITIVE_PACKAGES = setOf(
         "com.eg.android.AlipayGphone",          // 支付宝

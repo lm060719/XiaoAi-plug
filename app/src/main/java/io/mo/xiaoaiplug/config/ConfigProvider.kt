@@ -6,10 +6,12 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.database.Cursor
 import android.net.Uri
+import android.os.Binder
 import android.os.Bundle
+import android.os.Process
 import io.mo.xiaoaiplug.auto.AccessibilityGuard
 import io.mo.xiaoaiplug.auto.UiAutoService
-import io.mo.xiaoaiplug.auto.UiPolicy
+import io.mo.xiaoaiplug.vision.VisionGate
 
 object ConfigKeys {
     // 服务商:openai / anthropic / xai / siliconflow(见 AiProvider)
@@ -178,6 +180,8 @@ class ConfigProvider : ContentProvider() {
     /** 调用方是否有权调用 [method]。callingPackage 由系统填,伪造不了。 */
     private fun isCallerAllowed(method: String): Boolean {
         val caller = callingPackage ?: return false
+        // 宿主需要读取配置，但配置写入只能来自插件自身进程。
+        if (method == METHOD_SET) return Binder.getCallingUid() == Process.myUid()
         if (caller in ALLOWED_CALLERS) return true
         return caller == SHELL_PACKAGE && method in SHELL_ALLOWED_METHODS
     }
@@ -239,23 +243,16 @@ class ConfigProvider : ContentProvider() {
             }
             METHOD_VISION_SCREEN_CHECK -> {
                 val svc = UiAutoService.instance
-                val out = Bundle()
-                if (svc == null) {
-                    // 无障碍没连上:敏感页判断做不了。允许截,但让小爱进程在结果里带一句提醒。
-                    out.putBoolean("vision_check_available", false)
-                    out.putString("vision_check_reason", "")
-                } else {
-                    val pkg = svc.foregroundPackage().orEmpty()
-                    val reason = when {
-                        UiPolicy.isSensitivePackage(pkg) -> UiPolicy.sensitiveAppRefusal(pkg)
-                        svc.hasPasswordField() ->
-                            "error: 当前页面有密码框，已拦截截图。请让用户离开该页面后再试，或改用 ui_observe 读非敏感文字。"
-                        else -> ""
-                    }
-                    out.putBoolean("vision_check_available", reason.isEmpty())
-                    out.putString("vision_check_reason", reason)
+                val reason = when {
+                    prefs().all[ConfigKeys.VISION_ENABLED]?.toString() != "true" ->
+                        "error: 图像理解已关闭，已拒绝截图。"
+                    svc == null -> VisionGate.UNAVAILABLE
+                    else -> svc.screenshotRefusal()
                 }
-                out
+                Bundle().apply {
+                    putBoolean("vision_check_available", reason == null)
+                    putString("vision_check_reason", reason.orEmpty())
+                }
             }
             METHOD_UI_OBSERVE, METHOD_UI_ACT -> {
                 val failure = AccessibilityGuard.ensureRunning(context!!, autoFixEnabled())

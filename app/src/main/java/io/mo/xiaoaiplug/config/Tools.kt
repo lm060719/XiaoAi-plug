@@ -1,18 +1,21 @@
 package io.mo.xiaoaiplug.config
 
-import android.bluetooth.BluetoothAdapter
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothDevice
 import android.content.Context
+import android.content.pm.PackageManager
 import android.location.Address
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.CancellationSignal
 import android.util.Log
+import androidx.annotation.RequiresPermission
 import io.mo.xiaoaiplug.vision.VisionCapture
 import io.mo.xiaoaiplug.vision.VisionGate
-import io.mo.xiaoaiplug.vision.VisionStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -21,6 +24,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -332,11 +336,15 @@ object Tools {
         name: String,
         args: JSONObject,
         ctx: Context?,
-        allowMutating: Boolean = true,
+        allowMutating: () -> Boolean,
+        shouldStop: () -> Boolean,
+        capture: VisionCapture?,
+        attachImage: (String) -> Unit,
         shellPolicy: ShellPolicy = ShellPolicy.FULL,
         mcpServers: List<McpServerConfig> = emptyList(),
         confirmShell: ((String) -> Boolean)? = null
     ): String {
+        if (shouldStop()) return "error: 任务已停止"
         val spec = findSpec(name, mcpServers)
             ?: return "error: unknown tool \"$name\""
         val command = if (name == RUN_SHELL) {
@@ -349,7 +357,7 @@ object Tools {
                 ?.let { Log.w(TAG, "shell policy blocked run_shell ($shellPolicy)"); return it }
         }
         val mutating = spec.mutatingWhen?.invoke(args) ?: spec.mutating
-        if (mutating && !allowMutating) {
+        if (mutating && !allowMutating()) {
             Log.i(TAG, "blocked mutating tool $name (round not ours)")
             return MUTATING_BLOCKED + "，未被本模块接管，动作类工具已禁用。" +
                     "请只作答，不要尝试执行任何会改变设备状态的操作，" +
@@ -365,7 +373,13 @@ object Tools {
             }
         }
         return try {
-            spec.handler(args, ctx).take(MAX_TOOL_OUTPUT)
+            if (shouldStop()) return "error: 任务已停止"
+            if (mutating && !allowMutating()) return MUTATING_BLOCKED
+            if (spec === screenShot && capture != null) {
+                screenShotHandler(args, ctx, capture, attachImage)
+            } else {
+                spec.handler(args, ctx).take(MAX_TOOL_OUTPUT)
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "tool $name failed: $t")
             "error: ${t.javaClass.simpleName}: ${t.message}"
@@ -449,11 +463,13 @@ object Tools {
     private fun isDangerousPath(p: String): Boolean {
         val t = p.trim().trim('\'', '"').trimEnd('/')
         if (t.isEmpty()) return true    // rm -rf /  (trimEnd 后成空)
-        return t in DANGEROUS_ROOTS || Regex("^/[a-z_]+/?\\*$").matches(t)
+        return t in DANGEROUS_ROOTS || STORAGE_ROOT.matches(t) || Regex("^/[a-z_]+/?\\*$").matches(t)
     }
 
+    // 同一存储根目录可以有多个别名，既要拦截兼容路径，也要拦截实际用户目录。
+    private val STORAGE_ROOT = Regex("""/(?:sdcard\d*|mnt/sdcard|storage/(?:self/primary|emulated(?:/\d+)?))(?:/\*)?""")
     private val DANGEROUS_ROOTS = setOf(
-        "/system", "/vendor", "/data", "/storage", "/sdcard", "/dev", "/proc",
+        "/system", "/vendor", "/data", "/storage", "/dev", "/proc",
         "/sys", "/mnt", "/product", "/odm", "/*", "/data/data", "/data/*", "*", "/."
     )
 
@@ -1039,7 +1055,7 @@ object Tools {
         val user = android.os.Process.myUserHandle()
         val out = ArrayList<AppSize>()
         val deadline = System.currentTimeMillis() + STORAGE_SCAN_BUDGET_MS
-        for (app in ctx.packageManager.getInstalledApplications(0)) {
+        for (app in ctx.packageManager.visibleApplications()) {
             val st = try {
                 ssm.queryStatsForPackage(uuid, app.packageName, user)
             } catch (e: SecurityException) {
@@ -1089,16 +1105,15 @@ object Tools {
     /** 机身存储总量/剩余。StorageStatsManager 的这两个方法不需要任何权限。 */
     private fun storageTotals(ctx: Context?): String? {
         if (ctx == null) return null
-        runCatching {
+        return runCatching {
             val ssm = ctx.getSystemService(Context.STORAGE_STATS_SERVICE)
                     as android.app.usage.StorageStatsManager
             val uuid = android.os.storage.StorageManager.UUID_DEFAULT
             val total = ssm.getTotalBytes(uuid)
             val free = ssm.getFreeBytes(uuid)
-            return "机身存储共 ${humanBytes(total)}，已用 ${humanBytes(total - free)}，" +
+            "机身存储共 ${humanBytes(total)}，已用 ${humanBytes(total - free)}，" +
                     "剩余 ${humanBytes(free)}"
-        }
-        return runCatching {
+        }.recoverCatching {
             val fs = android.os.StatFs("/data")
             "/data 共 ${humanBytes(fs.blockCountLong * fs.blockSizeLong)}，" +
                     "剩余 ${humanBytes(fs.availableBlocksLong * fs.blockSizeLong)}"
@@ -1127,7 +1142,7 @@ object Tools {
             val pm = ctx?.packageManager ?: return@Spec "error: no context available"
             val sb = StringBuilder()
             var n = 0
-            for (app in pm.getInstalledApplications(0)) {
+            for (app in pm.visibleApplications()) {
                 val isSystem = (app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
                 if (isSystem && !includeSystem) continue
                 val label = pm.getApplicationLabel(app).toString()
@@ -1137,7 +1152,7 @@ object Tools {
                 sb.append(label).append(" (").append(app.packageName).append(")\n")
                 if (++n >= 200) break
             }
-            if (n == 0) "没有匹配的应用" else sb.toString()
+            if (n == 0) "当前可见应用中没有匹配项" else sb.toString()
         }
     )
 
@@ -1154,18 +1169,7 @@ object Tools {
             val name = args.optString("name", "").trim()
             if (name.isEmpty()) return@Spec "error: empty name"
             val pm = ctx?.packageManager ?: return@Spec "error: no context available"
-            // 先当包名试,不中再按显示名找
-            var pkg = pm.getInstalledApplications(0).firstOrNull { it.packageName == name }?.packageName
-            if (pkg == null) {
-                pkg = pm.getInstalledApplications(0).firstOrNull {
-                    pm.getApplicationLabel(it).toString().equals(name, true)
-                }?.packageName
-            }
-            if (pkg == null) {
-                pkg = pm.getInstalledApplications(0).firstOrNull {
-                    pm.getApplicationLabel(it).toString().contains(name, true)
-                }?.packageName
-            }
+            val pkg = resolvePackage(pm, name)
             if (pkg == null) return@Spec "error: 没找到应用 \"$name\""
             val intent = pm.getLaunchIntentForPackage(pkg)
                 ?: return@Spec "error: $pkg 没有可启动的入口"
@@ -1214,7 +1218,7 @@ object Tools {
                         putString("send", send.toString())
                     }
                     val out = ctx.contentResolver.call(
-                        android.net.Uri.parse("content://io.mo.xiaoaiplug.config"),
+                        "content://io.mo.xiaoaiplug.config".toUri(),
                         "send_message", null, extras
                     )
                     out?.getString("result") ?: "error: 模块进程无响应（无障碍服务可能没开）"
@@ -1472,21 +1476,32 @@ object Tools {
         "connect", "disconnect" -> {
             if (ctx == null) "error: 没有 Context，连不了设备"
             else if (device.isEmpty()) "error: 要连/断哪个设备？给个名字关键词或 MAC（先用 list_paired 看看有哪些）"
-            else {
-                val (dev, err) = resolveBondedDevice(device)
-                if (dev == null) err
-                else {
-                    val r = btConnectDisconnect(dev, action == "connect")
-                    val label = (dev.name?.takeIf { it.isNotBlank() } ?: dev.address)
-                    when {
-                        r.isNotEmpty() -> r
-                        action == "connect" -> "已向 $label 发起连接，请留意耳机是否连上（异步，可能要一两秒；没连上多半是耳机没在待连状态）"
-                        else -> "已向 $label 发起断开"
-                    }
-                }
-            }
+            else changeBluetoothConnection(ctx, device, action == "connect")
         }
         else -> "error: 未知操作 \"$action\""
+    }
+
+    private const val BT_PERMISSION_ERROR = "error: 宿主缺少蓝牙连接权限（BLUETOOTH_CONNECT）"
+
+    // Xposed 工具使用小爱的 UID，插件清单不声明宿主的蓝牙权限。
+    @SuppressLint("MissingPermission")
+    private fun changeBluetoothConnection(ctx: Context, query: String, connect: Boolean): String {
+        if (ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            return BT_PERMISSION_ERROR
+        }
+        return try {
+            val (dev, err) = resolveBondedDevice(ctx, query)
+            if (dev == null) return err
+            val label = dev.name?.takeIf { it.isNotBlank() } ?: dev.address
+            val error = btConnectDisconnect(dev, connect)
+            when {
+                error.isNotEmpty() -> error
+                connect -> "已向 $label 发起连接，请留意耳机是否连上（异步，可能要一两秒；没连上多半是耳机没在待连状态）"
+                else -> "已向 $label 发起断开"
+            }
+        } catch (_: SecurityException) {
+            BT_PERMISSION_ERROR
+        }
     }
 
     // 走框架标准 API 连/断:BluetoothDevice.connect()/disconnect() 是 Android 13+ 的 @SystemApi
@@ -1500,15 +1515,12 @@ object Tools {
      * 在已配对设备里按 MAC(精确)或名字(子串,忽略大小写)解析出一个 BluetoothDevice。
      * 返回 (设备, 错误话术);设备为 null 时第二个是给用户看的原因。
      */
-    private fun resolveBondedDevice(query: String): Pair<BluetoothDevice?, String> {
-        val adapter = BluetoothAdapter.getDefaultAdapter()
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private fun resolveBondedDevice(ctx: Context, query: String): Pair<BluetoothDevice?, String> {
+        val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter
             ?: return null to "error: 取不到蓝牙适配器"
         if (!adapter.isEnabled) return null to "蓝牙没开，先打开蓝牙再连"
-        val bonded = try {
-            adapter.bondedDevices
-        } catch (e: SecurityException) {
-            return null to "error: 读不到已配对设备（缺 BLUETOOTH_CONNECT 权限）"
-        } ?: return null to "error: 读不到已配对设备列表"
+        val bonded = adapter.bondedDevices ?: return null to "error: 读不到已配对设备列表"
 
         val q = query.trim()
         if (Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}").matches(q)) {
@@ -1871,7 +1883,17 @@ object Tools {
      * 拿设备位置。[weather] 也用它 —— 天气工具默认查"这里",没有位置就只能回头
      * 去猜 IP,那正是这个工具要根治的毛病。
      */
+    // 定位也在小爱进程中执行，只检查宿主权限，不向插件用户申请定位。
+    @SuppressLint("MissingPermission")
     private fun deviceLocation(ctx: Context, fresh: Boolean): Location? {
+        if (ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+            ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+        ) return null
+        return readDeviceLocation(ctx, fresh)
+    }
+
+    @RequiresPermission(anyOf = [Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION])
+    private fun readDeviceLocation(ctx: Context, fresh: Boolean): Location? {
         val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
 
         // 各家 provider 的缓存互相独立,挨个问一遍取最新的那份。
@@ -1885,8 +1907,10 @@ object Tools {
         )) {
             val l = try {
                 lm.getLastKnownLocation(p)
-            } catch (t: Throwable) {
-                null      // 没权限或 provider 不存在,换下一个
+            } catch (_: SecurityException) {
+                return null
+            } catch (_: IllegalArgumentException) {
+                null      // provider 不存在，换下一个
             } ?: continue
             if (best == null || l.time > best.time) best = l
         }
@@ -1917,6 +1941,7 @@ object Tools {
      * 比 requestLocationUpdates 再自己拆监听省事,而且**接受 Executor**,
      * 不需要调用线程有 Looper —— 工具跑在线程池里,没有 Looper。
      */
+    @RequiresPermission(anyOf = [Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION])
     private fun currentLocation(lm: LocationManager, ctx: Context): Location? {
         val provider = listOf(
             LocationManager.FUSED_PROVIDER,
@@ -1987,7 +2012,7 @@ object Tools {
      */
     private fun xiaomiWeatherReport(ctx: Context, days: Int): String? {
         return try {
-            val uri = Uri.parse("content://weather/actualWeatherData/1")
+            val uri = "content://weather/actualWeatherData/1".toUri()
             val cursor = ctx.contentResolver.query(uri, null, null, null, null) ?: return null
             cursor.use { c ->
                 if (!c.moveToFirst()) return null
@@ -2227,7 +2252,7 @@ object Tools {
                 putBoolean("reveal", true)        // 要真实文本(默认桥接是脱敏的)
             }
             val out = ctx.contentResolver.call(
-                android.net.Uri.parse("content://io.mo.xiaoaiplug.config"),
+                "content://io.mo.xiaoaiplug.config".toUri(),
                 "ui_dump", null, extras
             )
             out?.getString("result") ?: "error: 模块进程无响应（无障碍服务可能没开）"
@@ -2251,15 +2276,16 @@ object Tools {
             Param("quality", "integer", "JPEG 质量 30~95，默认 70。一般不用改"),
             Param("diff", "boolean", "连续观察同一页面时传 true：与上一张比，只回变化区域，能省掉大部分 token")
         ),
-        handler = { args, ctx -> screenShotHandler(args, ctx) }
+        handler = { _, _ -> "error: 图像理解未开启，已拒绝截图。" }
     )
 
-    private fun screenShotHandler(args: JSONObject, ctx: Context?): String {
+    private fun screenShotHandler(
+        args: JSONObject, ctx: Context?, capture: VisionCapture, attachImage: (String) -> Unit
+    ): String {
         if (ctx == null) return "error: no context available"
-        val gate = VisionGate.check(ctx)
-        gate.blocked?.let { return it }
+        VisionGate.check(ctx)?.let { return it }
         return try {
-            val shot = VisionCapture.capture(
+            val shot = capture.capture(
                 ctx = ctx,
                 region = args.optString("region", ""),
                 maxEdge = args.optInt("maxEdge", 1080),
@@ -2267,14 +2293,12 @@ object Tools {
                 diff = args.optBoolean("diff", false)
             )
             if (shot.unchanged) return "屏幕没有变化（与上一张相同）"
-            val id = VisionStore.put(shot.base64)
+            VisionGate.check(ctx)?.let { return it }
             val tokens = (((shot.height + 767) / 768) * ((shot.width + 767) / 768) * 750) + 85
             buildString {
                 append("已截图 ${shot.width}x${shot.height}（${shot.bytes / 1024}KB，约 $tokens token，来源 ${shot.source}，耗时 ${shot.elapsedMs}ms）")
                 if (shot.diffApplied) append("，diff 生效：${shot.diffRect}")
-                if (gate.warning.isNotBlank()) append('\n').append(gate.warning)
-                append("\n[截图#$id ${shot.width}x${shot.height}]")
-            }
+            }.also { attachImage(shot.base64) }
         } catch (t: Throwable) {
             "error: ${t.message ?: t.javaClass.simpleName}"
         }
@@ -2334,7 +2358,7 @@ object Tools {
 
     private fun uiBridge(ctx: Context?, method: String, extras: android.os.Bundle): String {
         if (ctx == null) return "error: no context available"
-        val out = ctx.contentResolver.call(Uri.parse("content://io.mo.xiaoaiplug.config"), method, null, extras)
+        val out = ctx.contentResolver.call("content://io.mo.xiaoaiplug.config".toUri(), method, null, extras)
         return out?.getString("result") ?: "error: 模块进程无响应（无障碍服务可能没开）"
     }
 
@@ -2434,10 +2458,15 @@ object Tools {
         }
     }
 
+    // 仅枚举当前进程可见的应用。插件与小爱的可见范围不同，不能假定能看到全部安装包。
+    @SuppressLint("QueryPermissionsNeeded")
+    private fun PackageManager.visibleApplications() =
+        getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+
     /** 按显示名或包名把用户说的应用解析成包名:先精确包名 → 精确显示名 → 模糊显示名。 */
-    private fun resolvePackage(pm: android.content.pm.PackageManager?, name: String): String? {
+    private fun resolvePackage(pm: PackageManager?, name: String): String? {
         if (pm == null) return null
-        val apps = pm.getInstalledApplications(0)
+        val apps = pm.visibleApplications()
         return apps.firstOrNull { it.packageName == name }?.packageName
             ?: apps.firstOrNull { pm.getApplicationLabel(it).toString().equals(name, true) }?.packageName
             ?: apps.firstOrNull { pm.getApplicationLabel(it).toString().contains(name, true) }?.packageName
@@ -2455,21 +2484,45 @@ object Tools {
      * 否则会在解析之前就把数据截掉(见 wifi_info 里那段事故注释)。
      */
     private fun sh(command: String, limit: Int = MAX_TOOL_OUTPUT): String {
-        runCatching { return exec(arrayOf("su", "-c", command), limit) }
-        return runCatching { "(无 root，结果可能不完整) " + exec(arrayOf("sh", "-c", command), limit) }
-            .getOrElse { "shell error: ${it.message}" }
-    }
-
-    private fun exec(argv: Array<String>, limit: Int = MAX_TOOL_OUTPUT): String {
-        val proc = ProcessBuilder(*argv)
-            .redirectErrorStream(true)
-            .directory(File("/"))
-            .start()
-        val output = proc.inputStream.bufferedReader().readText()
-        if (!proc.waitFor(SHELL_TIMEOUT_SEC, TimeUnit.SECONDS)) {
-            proc.destroyForcibly()
-            return (output + "\n(命令超时)").take(limit)
+        fun launch(binary: String): Process {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            return ProcessBuilder(binary, "-c", command)
+                .redirectErrorStream(true)
+                .directory(File("/"))
+                .start()
         }
-        return output.ifBlank { "(无输出, exit=${proc.exitValue()})" }.take(limit)
+
+        // 只有 su 启动失败才降级。已经开始的命令被中断时不能在普通 shell 重跑。
+        var prefix = ""
+        val proc = try {
+            launch("su")
+        } catch (_: java.io.IOException) {
+            prefix = "(无 root，结果可能不完整) "
+            launch("sh")
+        }
+        // 独立排空输出，工具线程在可中断的 waitFor 上等待，避免 readText 阻塞停止操作。
+        val output = FutureTask {
+            proc.inputStream.bufferedReader().use { reader ->
+                val buffer = CharArray(4096)
+                val result = StringBuilder()
+                while (true) {
+                    val count = reader.read(buffer)
+                    if (count < 0) break
+                    result.append(buffer, 0, minOf(count, limit - result.length))
+                }
+                result.toString()
+            }
+        }
+        try {
+            Thread(output, "xiaoai-shell-output").apply { isDaemon = true }.start()
+            if (!proc.waitFor(SHELL_TIMEOUT_SEC, TimeUnit.SECONDS)) return "error: 命令超时"
+            return prefix + output.get(1, TimeUnit.SECONDS).ifBlank { "(无输出, exit=${proc.exitValue()})" }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
+        } finally {
+            if (proc.isAlive) proc.destroyForcibly()
+            output.cancel(true)
+        }
     }
 }

@@ -32,8 +32,7 @@ object HttpHeaders {
         }
         trimmed.lineSequence().forEach { line ->
             // 中文输入法下很容易打出全角冒号，两种都认
-            val asciiColon = line.indexOf(':')
-            val colon = if (asciiColon > 0) asciiColon else line.indexOf('：')
+            val colon = line.indexOfAny(charArrayOf(':', '：'))
             if (colon > 0) {
                 val name = line.substring(0, colon).trim()
                 val value = line.substring(colon + 1).trim()

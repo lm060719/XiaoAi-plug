@@ -5,6 +5,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HttpHeadersTest {
+    @Test
+    fun usesFirstSeparatorWithMixedColons() {
+        assertEquals(mapOf("Referer" to "https://example.com:443", "X" to "a：b"),
+            HttpHeaders.parse("Referer：https://example.com:443\nX: a：b"))
+    }
+
 
     @Test
     fun blankInputHasNoHeaders() {
@@ -33,12 +39,7 @@ class HttpHeadersTest {
     @Test
     fun trimsWhitespaceAndIgnoresMalformedLines() {
         val headers = HttpHeaders.parse(
-            """
-             X-Test :  value with spaces  
-            no-colon-here
-            : empty-key
-            X-Other:ok
-            """.trimIndent()
+            " X-Test :  value with spaces  \nno-colon-here\n: empty-key\nX-Other:ok"
         )
         assertEquals("value with spaces", headers["X-Test"])
         assertEquals("ok", headers["X-Other"])

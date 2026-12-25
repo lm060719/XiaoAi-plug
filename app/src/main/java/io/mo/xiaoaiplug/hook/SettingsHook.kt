@@ -122,10 +122,9 @@ object SettingsHook {
      * 再退回 androidx 基类,至少功能是通的。
      */
     private fun newPreference(anchor: Any, context: Context): Any? {
-        runCatching {
-            return XposedHelpers.newInstance(anchor.javaClass, context)
-        }
         return runCatching {
+            XposedHelpers.newInstance(anchor.javaClass, context)
+        }.recoverCatching {
             XposedHelpers.newInstance(
                 XposedHelpers.findClass("androidx.preference.Preference", context.classLoader),
                 context

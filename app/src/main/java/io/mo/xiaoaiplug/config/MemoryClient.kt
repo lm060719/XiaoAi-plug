@@ -2,6 +2,7 @@ package io.mo.xiaoaiplug.config
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Bundle
 
 /**
@@ -13,7 +14,7 @@ import android.os.Bundle
  */
 object MemoryClient {
 
-    private val uri: Uri = Uri.parse("content://${ConfigProvider.AUTHORITY}")
+    private val uri: Uri = "content://${ConfigProvider.AUTHORITY}".toUri()
 
     /** @return 给模型看的结果字符串,失败以 "error:" 开头(Tools 的约定)。 */
     fun save(context: Context?, content: String): String {

@@ -28,6 +28,7 @@ import io.mo.xiaoaiplug.hook.NativeActionPolicy
 import io.mo.xiaoaiplug.hook.InstructionHistory
 import io.mo.xiaoaiplug.hook.dex.DexAdapter
 import io.mo.xiaoaiplug.hook.dex.TargetSymbols
+import android.app.AndroidAppHelper
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -466,6 +467,7 @@ class HookEntry : IXposedHookLoadPackage {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val activity = param.thisObject as? android.app.Activity ?: return
                     HostForeground.onResume(activity)
+                    ToolConfirmBridge.onHostResumed(activity)
                     NativeIsland.onHostForeground()
                     resumeActiveCards()
                 }
@@ -676,7 +678,6 @@ class HookEntry : IXposedHookLoadPackage {
                         if (dialogId.isBlank()) return
 
                         // 正在执行的任务收到新说话：作为引导注入，不另起一轮。
-                        val steeringConfig = config ?: lastConfig
                         val activeKey = IslandTaskControl.runningKey()
                         val activeTurn = replyTurns.ownedCurrent()
                         val knownKey = replyTurns.keyFor(dialogId)
@@ -686,7 +687,7 @@ class HookEntry : IXposedHookLoadPackage {
                                 knownKey == null ||
                                     (knownKey == activeKey && text.trim() != activeTurn.text.trim())
                                 ) &&
-                            steeringConfig != null && steeringConfig.enabled && steeringConfig.isUsable
+                            canTakeOver(text, config)
                         if (steering && steerActiveTask(activeKey, dialogId, text)) {
                             lastQueryText = text
                             lastQueryTime = System.currentTimeMillis()
@@ -723,9 +724,7 @@ class HookEntry : IXposedHookLoadPackage {
                         // 晚了 84ms,那句"暂不支持微信双开功能"就漏出去了 —— 现象是先播报
                         // 失败话术、然后消息才被我们发出去。查看类当初就是因为这个把泵前移到
                         // 这里的(见 setQueryInfo 那处注释),发消息这条路当时漏打了。
-                        if (config != null && config.enabled && config.isUsable &&
-                            config.aiProvider != AiProvider.OFFICIAL &&
-                            !isAiTakeoverSkip(text, config)) {
+                        if (config != null && canTakeOver(text, config)) {
                             replyTurns.claim(turn.key)
                             session(dialogId).takenOver = true
                             markHistoryPending(dialogId)
@@ -911,9 +910,10 @@ class HookEntry : IXposedHookLoadPackage {
         val failure = try {
             val type = cl.loadClass("com.aios.osbot.tools.FailureType")
             val ctor = cl.loadClass("com.aios.osbot.tools.ToolResult\$Failure").getConstructor(
-                String::class.java, java.lang.Boolean.TYPE, type, Integer::class.java,
+                String::class.java, java.lang.Boolean.TYPE, type, Int::class.javaObjectType,
                 java.lang.Boolean.TYPE, String::class.java, String::class.java)
-            val permanent = type.enumConstants.first { (it as Enum<*>).name == "PERMANENT" }
+            val permanent = type.enumConstants?.firstOrNull { (it as? Enum<*>)?.name == "PERMANENT" }
+                ?: error("FailureType.PERMANENT unavailable")
             ctor to permanent
         } catch (t: Throwable) {
             Log.i(TAG, "MiClaw ToolResult.Failure unavailable: $t")
@@ -1037,7 +1037,11 @@ class HookEntry : IXposedHookLoadPackage {
     // 白名单直通命中的正则,编译失败(用户手写的正则语法有误)就当不生效处理,别把整个接管功能拖垮
     @Volatile private var skipTakeoverRegexCache: Pair<String, Regex?>? = null
 
-    // 判定这句问话是不是命中了"白名单直通"正则:命中就完全不接管,原生行为照旧
+    // 引导与新对话共用接管规则，无法读取本轮配置时保留原生行为。
+    private fun canTakeOver(text: String, config: AiConfig?): Boolean =
+        config != null && config.enabled && config.isUsable &&
+            config.aiProvider != AiProvider.OFFICIAL && !isAiTakeoverSkip(text, config)
+
     private fun isAiTakeoverSkip(q: String, cfg: AiConfig): Boolean {
         // 「保留官方屏幕控制」:屏幕操作类问话交给原生 MiClaw,它的界面识别比我们的
         // ui_act 工具稳。只在开关打开时生效,且只认明确的"在屏幕上点/滑/输入"表述。
@@ -1712,7 +1716,7 @@ class HookEntry : IXposedHookLoadPackage {
                 val v = runCatching { f.isAccessible = true; f.get(card) }.getOrNull() ?: continue
                 if (runCatching { v.javaClass.getMethod("getToastTv") }.isSuccess) {
                     if (cachedVhField == null) {
-                        Log.i(TAG, "[vh] view holder field = ${c!!.simpleName}.${f.name}" +
+                        Log.i(TAG, "[vh] view holder field = ${c.simpleName}.${f.name}" +
                                 " type=${v.javaClass.name}")
                     }
                     cachedVhField = f
@@ -1938,13 +1942,12 @@ class HookEntry : IXposedHookLoadPackage {
                     val config = readHookConfig(ctx)
 
                     // 执行中的新输入（打字 / 新 dialog）：直接注入当前任务，不另起一轮。
-                    val steeringConfig = config ?: lastConfig
                     val activeKey = IslandTaskControl.runningKey()
                     if (activeKey != null &&
                         System.currentTimeMillis() > steerGuardUntil &&
                         replyTurns.keyFor(dialogId) == null &&
                         replyTurns.isCurrent(activeKey) &&
-                        steeringConfig != null && steeringConfig.enabled && steeringConfig.isUsable &&
+                        canTakeOver(queryText, config) &&
                         steerActiveTask(activeKey, dialogId, queryText)
                     ) {
                         lastQueryText = queryText
@@ -1973,20 +1976,7 @@ class HookEntry : IXposedHookLoadPackage {
                     lastDialogId = dialogId
                     if (config != null) lastConfig = config
 
-                    // 以下是 AI 文本接管,需要功能启用
-                    if (config == null || !config.enabled || !config.isUsable) {
-                        return // 未启用 AI 接管,保持原生行为(但跳转拦截仍可生效)
-                    }
-                    // 官方模型模式:一句都不接管,小爱原生回答;上面的问话记录/跳转拦截照旧。
-                    if (config.aiProvider == AiProvider.OFFICIAL) {
-                        Log.i(TAG, "official model mode, keep native answer: $queryText")
-                        return
-                    }
-                    // 白名单直通:这句命中用户自己配的正则 → 整句都不接管,原生行为原样放行。
-                    if (isAiTakeoverSkip(turn.text, config)) {
-                        Log.i(TAG, "skip takeover (whitelist pattern matched): $queryText")
-                        return
-                    }
+                    if (config == null || !canTakeOver(turn.text, config)) return
 
                     // 立即标记接管并开启静音泵,从第 0ms 彻底掐死小爱云端流式下发的主音轨,
                     // 绝不给小爱原生 TTS 抢跑开口的机会(避免替换前后两段声音一起播放)。
@@ -2854,14 +2844,10 @@ class HookEntry : IXposedHookLoadPackage {
                         ToolConfirmBridge.ask(islandCtx ?: appCtx, command)
                     }
                 ) {
-                    replyTurns.isCurrent(key) && utteranceDialogs[key].orEmpty().any { isOurs(it) }
+                    !IslandTaskControl.isCancelled(key) && replyTurns.isCurrent(key) &&
+                        utteranceDialogs[key].orEmpty().any { isOurs(it) }
                 }
-                if (IslandTaskControl.isCancelled(key)) {
-                    IslandTaskControl.finish(key)
-                    NativeIsland.hide()
-                    for (id in utteranceDialogs[key].orEmpty()) {
-                        applyAnswer(key, id, AiClient.CANCELLED_ANSWER)
-                    }
+                if (finishIfCancelled(key)) {
                     return@Thread
                 }
                 if (!replyTurns.isCurrent(key)) {
@@ -2897,9 +2883,7 @@ class HookEntry : IXposedHookLoadPackage {
                 NativeIsland.finish(!failed, if (failed) "调用失败" else "")
                 IslandTaskControl.finish(key)
             } catch (t: Throwable) {
-                if (IslandTaskControl.isCancelled(key)) {
-                    IslandTaskControl.finish(key)
-                    NativeIsland.hide()
+                if (finishIfCancelled(key)) {
                     return@Thread
                 }
                 NativeIsland.finish(false, "调用失败")
@@ -2914,6 +2898,17 @@ class HookEntry : IXposedHookLoadPackage {
                 }
             }
         }.start()
+    }
+
+    private fun finishIfCancelled(key: String): Boolean {
+        if (!IslandTaskControl.isCancelled(key)) return false
+        IslandTaskControl.finish(key)
+        if (replyTurns.isCurrent(key)) NativeIsland.hide()
+        for (id in utteranceDialogs[key].orEmpty()) {
+            if (replyTurns.isCurrent(key)) applyAnswer(key, id, AiClient.CANCELLED_ANSWER)
+            else currentApplicationContext()?.let { InstructionHistory.patch(it, id, AiClient.CANCELLED_ANSWER) }
+        }
+        return true
     }
 
     // 把答案落到某个具体 dialogId 上:注入 RN、更新卡片、写历史。
@@ -3065,9 +3060,7 @@ class HookEntry : IXposedHookLoadPackage {
 
     private fun currentApplicationContext(): Context? {
         return try {
-            val activityThreadClass = Class.forName("android.app.ActivityThread")
-            val currentApplication = activityThreadClass.getMethod("currentApplication")
-            currentApplication.invoke(null) as? Context
+            AndroidAppHelper.currentApplication()
         } catch (t: Throwable) {
             Log.i(TAG, "currentApplicationContext failed: $t")
             null

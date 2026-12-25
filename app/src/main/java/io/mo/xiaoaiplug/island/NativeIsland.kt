@@ -35,7 +35,6 @@ object NativeIsland {
 
     private const val REQ_STOP = 2
     private const val REQ_SUPPLEMENT = 3
-    private const val REQ_CONFIRM_ALLOW = 4
     private const val REQ_CONFIRM_DENY = 5
 
     private val lock = Any()
@@ -190,19 +189,16 @@ object NativeIsland {
         status("$prefix · $content")
     }
 
-    /**
-     * 「询问」策略：在现有岛上原地换成确认界面，不拉起任何 Activity。
-     * 用户点执行/取消后由 ToolConfirmBridge 回传，再调用 [endConfirm] 恢复运行态。
-     */
+    /** 岛上只能查看或拒绝，批准必须在前台完整命令弹窗中进行。 */
     fun showConfirm(id: String, command: String): Boolean {
         val ctx = appContext ?: return false
         if (!enabled || !wanted || !showing || !hyperMode || HostForeground.isVisible()) return false
         val title = "需要确认（35 秒）"
         val content = command
-        val allow = confirmPending(ctx, id, true)
-        val deny = confirmPending(ctx, id, false)
+        val review = HostLauncher.pendingIntent(ctx) ?: return false
+        val deny = denyPending(ctx, id)
         val actions = listOf(
-            Notification.Action.Builder(actionIcon(ctx), "执行", allow).build(),
+            Notification.Action.Builder(actionIcon(ctx), "查看", review).build(),
             Notification.Action.Builder(actionIcon(ctx), "取消", deny).build()
         )
         synchronized(lock) {
@@ -217,7 +213,7 @@ object NativeIsland {
         val ok = HyperIslandClient.post(
             ctx, title, content, ongoing = true,
             actions = actions,
-            expand = IslandExpandView.buildConfirm(title, content, allow, deny),
+            expand = IslandExpandView.buildConfirm(title, content, review, deny),
             clearBeforePost = false
         )
         if (!ok) {
@@ -238,14 +234,14 @@ object NativeIsland {
         status(result.ifBlank { "继续执行…" })
     }
 
-    private fun confirmPending(context: Context, id: String, allow: Boolean): PendingIntent {
+    private fun denyPending(context: Context, id: String): PendingIntent {
         val intent = Intent(ToolConfirmIntents.ACTION_RESULT_LOCAL)
             .setPackage(context.packageName)
             .putExtra(ToolConfirmIntents.KEY_ID, id)
-            .putExtra(ToolConfirmIntents.KEY_ALLOW, allow)
+            .setIdentifier(id)
         return PendingIntent.getBroadcast(
             context,
-            if (allow) REQ_CONFIRM_ALLOW else REQ_CONFIRM_DENY,
+            REQ_CONFIRM_DENY,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

@@ -37,7 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -153,7 +153,7 @@ private fun UpdateCard(
         if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.08f)
 
     // 卡片最高占屏幕八成：内容再多也不许把按钮顶出屏幕，超出的靠亮点区自己滚。
-    val maxCardHeight = (LocalConfiguration.current.screenHeightDp * 0.8f).dp
+    val maxCardHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() * 0.8f }
 
     Box(
         modifier = Modifier

@@ -2,6 +2,7 @@ package io.mo.xiaoaiplug.config
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Bundle
 import io.mo.xiaoaiplug.hook.dex.diagnosticText
 
@@ -122,7 +123,7 @@ const val DEFAULT_SKIP_TAKEOVER_PATTERN = "闹钟|提醒|播放|上一首|下一
 
 object ConfigClient {
 
-    private val uri: Uri = Uri.parse("content://${ConfigProvider.AUTHORITY}")
+    private val uri: Uri = "content://${ConfigProvider.AUTHORITY}".toUri()
 
     /**
      * 读配置;provider 不可达时返回 null。

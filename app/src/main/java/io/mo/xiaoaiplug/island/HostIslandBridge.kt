@@ -1,8 +1,10 @@
 package io.mo.xiaoaiplug.island
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -129,7 +131,11 @@ object HostIslandBridge {
             extras.remove("xiaoaiplug.island.merged")
             extras.remove("miui.focus.actions")
             n.extras = extras
-            nm.notify(t, i, n)
+            if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED &&
+                nm.areNotificationsEnabled()
+            ) {
+                nm.notify(t, i, n)
+            }
         } catch (t2: Throwable) {
             Log.w(TAG, "restore host island failed: ${t2.message}")
         }

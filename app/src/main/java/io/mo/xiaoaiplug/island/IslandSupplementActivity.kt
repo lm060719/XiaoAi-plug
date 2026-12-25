@@ -23,17 +23,16 @@ class IslandSupplementActivity : Activity() {
         super.onCreate(savedInstanceState)
         val remote = RemoteInput.getResultsFromIntent(intent)
             ?.getCharSequence(IslandIntents.KEY_SUPPLEMENT)?.toString()?.trim().orEmpty()
-        if (remote.isNotEmpty()) {
-            submit(remote)
-            return
-        }
         setTitle("引导要求")
         val density = resources.displayMetrics.density
         val pad = (20 * density).toInt()
 
         val input = EditText(this).apply {
             hint = "告诉小爱要怎么调整…"
+            setText(remote)
+            setSelection(length())
             minLines = 2
+            maxLines = 6
             setSingleLine(false)
         }
         val send = Button(this).apply {
