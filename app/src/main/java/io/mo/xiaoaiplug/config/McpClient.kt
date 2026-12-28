@@ -43,44 +43,20 @@ class McpRpcException(val method: String, val code: Int, message: String) :
 object McpClient {
     private const val TAG = "McpClient"
     private const val PROTOCOL_VERSION = "2025-06-18"
-    private val toolCache = ConcurrentHashMap<String, Pair<Long, List<McpTool>>>()
-    private val failedAt = ConcurrentHashMap<String, Long>()
-    private const val CACHE_TTL_MS = 5 * 60 * 1000L // 5 分钟缓存
-    // 拉取失败后的冷却:getToolsCached 在小爱进程里同步跑,服务挂了的话每轮都等满超时太伤
-    private const val FAIL_BACKOFF_MS = 60 * 1000L
-
-    /** 与 AI 接入共用同一套解析规则（每行 Key: Value，也支持 JSON）。 */
-    fun parseHeaders(raw: String): Map<String, String> = HttpHeaders.parse(raw)
-
-    fun clearCache(serverId: String? = null) {
-        if (serverId != null) {
-            toolCache.remove(serverId)
-            failedAt.remove(serverId)
-        } else {
-            toolCache.clear()
-            failedAt.clear()
-        }
-    }
-
-    /**
-     * 获取缓存的 MCP 工具列表。缓存超时或不存在时同步拉取。
-     */
-    fun getToolsCached(server: McpServerConfig): List<McpTool> {
-        if (!server.enabled) return emptyList()
-        val now = System.currentTimeMillis()
-        val cached = toolCache[server.id]
-        if (cached != null && (now - cached.first) < CACHE_TTL_MS) {
-            return cached.second
-        }
-        failedAt[server.id]?.let { if (now - it < FAIL_BACKOFF_MS) return cached?.second ?: emptyList() }
-        return try {
+    private val pool = java.util.concurrent.Executors.newFixedThreadPool(3)
+    private val cache = McpToolCache(pool) { server ->
+        try {
             listTools(server)
-        } catch (t: Throwable) {
-            failedAt[server.id] = now
-            Log.w(TAG, "Failed to fetch tools for ${server.name}: $t")
-            cached?.second ?: emptyList()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to fetch tools for ${server.name}: $e")
+            throw e
         }
     }
+
+    fun parseHeaders(raw: String): Map<String, String> = HttpHeaders.parse(raw)
+    fun clearCache(serverId: String? = null) = cache.clear(serverId)
+    fun prewarm(servers: List<McpServerConfig>) = servers.forEach { cache.get(it, waitCold = false) }
+    fun getToolsCached(server: McpServerConfig): List<McpTool> = cache.get(server)
 
     /**
      * 向 MCP 服务端发起 tools/list 请求(跟随 nextCursor 分页)，获取可用工具列表。
@@ -109,8 +85,6 @@ object McpClient {
             } while (cursor != null && ++pages < 20)
         }
 
-        toolCache[server.id] = System.currentTimeMillis() to list
-        failedAt.remove(server.id)
         return list
     }
 

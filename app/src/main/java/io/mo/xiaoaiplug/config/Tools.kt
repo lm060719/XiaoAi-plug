@@ -178,7 +178,7 @@ object Tools {
             }
         }
         if (props != null) {
-            for (k in props.keys()) {
+            for (k in props.keys().asSequence().sorted()) {
                 val pObj = props.optJSONObject(k) ?: JSONObject()
                 val type = pObj.optString("type", "string")
                 val desc = pObj.optString("description", "")
@@ -202,6 +202,8 @@ object Tools {
     fun allSpecs(csv: String, mcpServers: List<McpServerConfig>): List<Spec> {
         val builtIn = enabled(csv)
         val mcpSpecs = mutableListOf<Spec>()
+        // 即便没有提前唤醒，也先并发启动所有冷缓存请求，再按配置顺序收集。
+        if (mcpServers.isNotEmpty()) McpClient.prewarm(mcpServers)
         for (server in mcpServers) {
             if (!server.enabled) continue
             val tools = McpClient.getToolsCached(server)
@@ -209,7 +211,7 @@ object Tools {
                 mcpSpecs.add(mcpToolToSpec(tool, server))
             }
         }
-        return builtIn + mcpSpecs
+        return builtIn + mcpSpecs.sortedBy { it.name }
     }
 
     fun findSpec(name: String, mcpServers: List<McpServerConfig> = emptyList()): Spec? {
@@ -341,11 +343,11 @@ object Tools {
         capture: VisionCapture?,
         attachImage: (String) -> Unit,
         shellPolicy: ShellPolicy = ShellPolicy.FULL,
-        mcpServers: List<McpServerConfig> = emptyList(),
+        offered: List<Spec> = ALL,
         confirmShell: ((String) -> Boolean)? = null
     ): String {
         if (shouldStop()) return "error: 任务已停止"
-        val spec = findSpec(name, mcpServers)
+        val spec = offered.firstOrNull { it.name == name }
             ?: return "error: unknown tool \"$name\""
         val command = if (name == RUN_SHELL) {
             args.optString("command", args.optString("cmd", "")).trim()

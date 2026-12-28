@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.mo.xiaoaiplug.config.AiProvider
+import io.mo.xiaoaiplug.config.Reasoning
 import io.mo.xiaoaiplug.config.DEFAULT_SYSTEM_PROMPT
 import io.mo.xiaoaiplug.config.MAX_CONTEXT_TURNS
 import io.mo.xiaoaiplug.config.MAX_TOOL_ROUNDS
@@ -70,7 +71,7 @@ fun AiEndpointScreen(vm: ConfigViewModel, bottomInset: Dp, onBack: () -> Unit) {
                     // 只存 key，不动用户已填的地址/模型 —— 那两个留空就自动跟着新服务商的默认走，
                     // 填过的则原样保留，切回来还在。
                     onSelectedIndexChange = { i ->
-                        vm.update { it.copy(provider = providers[i].key) }
+                        vm.update { it.copy(provider = providers[i].key, reasoning = "") }
                     }
                 )
             }
@@ -217,6 +218,49 @@ fun AiEndpointScreen(vm: ConfigViewModel, bottomInset: Dp, onBack: () -> Unit) {
                         insideMargin = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     )
                 }
+            }
+        }
+
+        item { SmallTitle("回答速度") }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                val modes = Reasoning.options(provider)
+                WindowDropdownPreference(
+                    title = "推理强度",
+                    items = modes.map { it.label },
+                    selectedIndex = modes.indexOfFirst { it.key == config.reasoning }.coerceAtLeast(0),
+                    onSelectedIndexChange = { i -> vm.update { it.copy(reasoning = modes[i].key) } }
+                )
+                Text(
+                    text = "仅部分模型支持调整或关闭推理。如接口报错，请选跟随服务商。",
+                    fontSize = MiuixTheme.textStyles.footnote2.fontSize,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    modifier = Modifier.padding(horizontal = CardHorizontalPadding, vertical = 8.dp)
+                )
+                SwitchPreference(
+                    checked = config.filterTools,
+                    onCheckedChange = { on -> vm.update { it.copy(filterTools = on) } },
+                    title = "按需提供工具",
+                    summary = "明确的单项查询只提供对应工具，其余问题保留全部已启用工具"
+                )
+                SwitchPreference(
+                    checked = config.fastMode,
+                    onCheckedChange = { on -> vm.update { it.copy(fastMode = on) } },
+                    title = "极速模式",
+                    summary = "精简内置提示，最多带最近两轮对话和五条记忆，保留自定义提示"
+                )
+                SwitchPreference(
+                    checked = config.prewarm,
+                    onCheckedChange = { on -> vm.update { it.copy(prewarm = on) } },
+                    title = "提前准备连接",
+                    summary = "唤醒时预解析模型域名并刷新已启用的 MCP 工具列表，会产生网络流量"
+                )
+                SwitchPreference(
+                    checked = config.localAnswers,
+                    onCheckedChange = { on -> vm.update { it.copy(localAnswers = on) } },
+                    title = "本地直接回答",
+                    summary = "手机电量、当前时间和媒体音量优先在本机查询，需启用对应工具，跳过模型与提示词"
+                )
             }
         }
 

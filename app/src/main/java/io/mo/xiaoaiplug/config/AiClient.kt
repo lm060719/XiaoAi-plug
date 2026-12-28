@@ -256,6 +256,9 @@ object AiClient {
      *  - [onDiscard] 本轮内容作废(空答案/无法解析的标记),撤回本轮尚未定稿的正文。
      */
     interface StreamSink {
+        /** 从同一单调时钟采样。送播只表示交给播放器，不代表扬声器已经出声。 */
+        val firstVisibleNs: Long? get() = null
+        val firstSpeechChunkNs: Long? get() = null
         /** 本轮累计思考文本，与正文分开；不提供思考字段的模型不会触发。 */
         fun onThinking(text: String) {}
         fun onDelta(text: String)
@@ -308,7 +311,8 @@ object AiClient {
     ): String {
         // 包一层只为埋点:chatInternal 有三个 return 点,逐个改容易漏。
         // 失败原样往上抛,不改变调用方(HookEntry)看到的行为。
-        val started = System.currentTimeMillis()
+        val startedNs = System.nanoTime()
+        fun elapsedMs(at: Long = System.nanoTime()) = (at - startedNs) / 1_000_000
         // 各阶段耗时。用户看到"这轮花了 7 秒"时,得能一眼分清是模型慢还是工具慢 ——
         // 早先只有一个总时长,只能拿 CHAT 和 TOOL 两条记录的时间戳倒推。
         val steps = ArrayList<Pair<String, Long>>()
@@ -329,7 +333,11 @@ object AiClient {
             )
             LogClient.chat(
                 ctx, userText, answer, config.effectiveModel,
-                System.currentTimeMillis() - started, formatSteps(steps), thinking.text()
+                elapsedMs(), buildString {
+                    append(formatSteps(steps))
+                    sink?.firstVisibleNs?.let { append("\n首个正文：${elapsedMs(it)} ms") }
+                    sink?.firstSpeechChunkNs?.let { append("\n首段送播：${elapsedMs(it)} ms") }
+                }, thinking.text()
             )
             answer
         } catch (t: Throwable) {
@@ -337,7 +345,7 @@ object AiClient {
                 ctx,
                 "对话失败: ${failureDetail(t)}",
                 "问: $userText\n\n${t.stackTraceToString()}",
-                System.currentTimeMillis() - started,
+                elapsedMs(),
                 thinking = thinking.text()
             )
             throw t
@@ -363,8 +371,28 @@ object AiClient {
         steps: MutableList<Pair<String, Long>>,
         thinking: ThinkingTrace
     ): String {
+        if (shouldStop()) return CANCELLED_ANSWER
+        var supplement = nextSupplement()
+        val intent = if (supplement.isNullOrBlank() && (config.filterTools || config.localAnswers))
+            SimpleQuery.match(userText) else null
+        if (config.localAnswers && intent != null) {
+            val started = System.currentTimeMillis()
+            val answer = LocalAnswers.read(intent, config, ctx, allowMutating)
+            if (answer != null) {
+                if (shouldStop()) return CANCELLED_ANSWER
+                supplement = nextSupplement()
+                if (supplement.isNullOrBlank()) {
+                    steps.add("本地查询" to System.currentTimeMillis() - started)
+                    sink?.onComplete(answer)
+                    return answer
+                }
+            }
+        }
         val capture = if (config.visionEnabled) VisionCapture() else null
-        val specs = Tools.allSpecs(config.enabledTools, config.mcpServers)
+        val query = intent.takeIf { config.filterTools && supplement.isNullOrBlank() }
+        val specs = if (query == SimpleQuery.CHAT) emptyList() else query?.let { intent ->
+            Tools.enabled(config.enabledTools).filter { it.name == intent.tool }.ifEmpty { null }
+        } ?: Tools.allSpecs(config.enabledTools, config.mcpServers)
         val useNative = config.useNativeTools && nativeToolsSupported && specs.isNotEmpty()
         // 模型说"我没有这个能力"时,必须能一眼分清是**没给它工具**还是**给了它没用** ——
         // 光看答案分不出来,只能靠猜。
@@ -372,13 +400,14 @@ object AiClient {
                 specs.joinToString(",") { it.name })
 
         val messages = JSONArray()
+        var requestConfig = config
         val sysParts = ArrayList<String>()
         sysParts.add(config.effectiveSystemPrompt)
         // 文本约定模式下必须把工具表告诉模型;原生模式下 tools 参数已经带了,再塞一遍是浪费 token。
         if (!useNative && specs.isNotEmpty()) sysParts.add(Tools.toPromptSpec(specs))
         // 已有记忆无条件注入,**跟「记忆个性化录入」开关无关** —— 那个开关管的是模型能不能
         // 自己往里写(即 save_memory 工具的启停)。用户手填的记忆不该因为关了自动录入就失效。
-        val memories = MemoryClient.list(ctx)
+        val memories = MemoryClient.list(ctx).let { if (config.fastMode) it.take(5) else it }
         if (memories.isNotEmpty()) {
             sysParts.add(
                 "以下是你记住的关于用户的信息，回答时自然地用上，不要主动复述或提起「我记得」：\n" +
@@ -391,11 +420,12 @@ object AiClient {
         // 历史一律走 user/assistant 交替的普通消息,**不能**用 role=system ——
         // postAnthropic 会把所有 system 消息折进顶层 system 字段(见那边的注释),
         // 上下文就变成系统提示词的一部分了。
-        for (turn in history) {
+        val context = if (config.fastMode) history.takeLast(2) else history
+        for (turn in context) {
             messages.put(JSONObject().put("role", "user").put("content", turn.question))
             messages.put(JSONObject().put("role", "assistant").put("content", turn.answer))
         }
-        if (history.isNotEmpty()) Log.i(TAG, "carrying ${history.size} turns of context")
+        if (context.isNotEmpty()) Log.i(TAG, "carrying ${context.size} turns of context")
 
         messages.put(JSONObject().put("role", "user").put("content", userText))
 
@@ -412,7 +442,8 @@ object AiClient {
             }
             // 岛上的「补充」在下一轮开始前塞进最后一条消息，模型下一轮就能看到。
             // 不另起一条 user 消息：Anthropic 那边工具结果本身就是 user，连续两条会被部分代理拒绝。
-            nextSupplement()?.takeIf { it.isNotBlank() }?.let { text ->
+            (supplement ?: nextSupplement())?.takeIf { it.isNotBlank() }?.let { text ->
+                supplement = null
                 val last = messages.optJSONObject(messages.length() - 1)
                 if (last != null) {
                     when (val content = last.opt("content")) {
@@ -454,7 +485,15 @@ object AiClient {
             }
 
             val modelAt = System.currentTimeMillis()
-            val reply = callModel(config, messages, if (useNative) specs else emptyList(), ctx, sink, forceAnswer)
+            val offered = if (useNative) specs else emptyList()
+            val reply = try {
+                callModel(requestConfig, messages, offered, ctx, sink, forceAnswer)
+            } catch (t: HttpError) {
+                if (requestConfig.reasoning.isBlank() || !Reasoning.rejected(t.code, t.body)) throw t
+                Log.w(TAG, "reasoning option rejected; retrying with provider defaults")
+                requestConfig = requestConfig.copy(reasoning = "")
+                callModel(requestConfig, messages, offered, ctx, sink, forceAnswer)
+            }
             steps.add((if (forceAnswer) "模型(收尾)" else "模型") to System.currentTimeMillis() - modelAt)
             // 用户可能在模型请求期间点了停止；先收口，别再把这一轮的工具执行下去。
             if (shouldStop()) {
@@ -519,7 +558,7 @@ object AiClient {
             val toolAt = System.currentTimeMillis()
             val runs = runCallsParallel(
                 calls, ctx, iter, allowMutating, config.effectiveShellPolicy,
-                config.mcpServers, confirmShell, shouldStop, capture
+                specs, confirmShell, shouldStop, capture
             )
             if (shouldStop()) return CANCELLED_ANSWER
             steps.add(
@@ -585,7 +624,7 @@ object AiClient {
     private fun runCallsParallel(
         calls: List<Call>, ctx: Context?, iter: Int, allowMutating: () -> Boolean,
         shellPolicy: Tools.ShellPolicy,
-        mcpServers: List<McpServerConfig>,
+        specs: List<Tools.Spec>,
         confirmShell: (String) -> Boolean,
         shouldStop: () -> Boolean,
         capture: VisionCapture?
@@ -599,7 +638,7 @@ object AiClient {
             var image: String? = null
             val result = Tools.execute(
                 call.name, call.args, ctx, allowMutating, stopped, capture, { image = it },
-                shellPolicy, mcpServers, confirmShell
+                shellPolicy, specs, confirmShell
             )
             val took = System.currentTimeMillis() - start
             logCall(iter, call, took, result, ctx)
@@ -727,14 +766,14 @@ object AiClient {
             try {
                 return request(config, messages, specs, sink, noToolCalls = true)
             } catch (t: HttpError) {
-                if (t.code != 400) throw t
+                if (t.code != 400 || Reasoning.rejected(t.code, t.body)) throw t
                 Log.w(TAG, "endpoint rejected tool_choice=none, retrying with auto: ${t.body.take(200)}")
             }
         }
         return try {
             request(config, messages, specs, sink)
         } catch (t: HttpError) {
-            if (specs.isNotEmpty() && t.code == 400) {
+            if (specs.isNotEmpty() && t.code == 400 && !Reasoning.rejected(t.code, t.body)) {
                 Log.w(TAG, "endpoint rejected native tools (400), falling back to text convention: ${t.body.take(200)}")
                 LogClient.error(
                     ctx,
@@ -787,6 +826,7 @@ object AiClient {
         val body = JSONObject()
             .put("model", config.effectiveModel)
             .put("messages", messages)
+        Reasoning.applyTo(body, config.aiProvider, config.reasoning)
         if (specs.isNotEmpty()) {
             body.put("tools", Tools.toOpenAiSchema(specs))
             body.put("tool_choice", if (noToolCalls) "none" else "auto")
@@ -833,6 +873,7 @@ object AiClient {
         }
         postJsonStream(url, headers, body) { payload ->
             val obj = try { JSONObject(payload) } catch (_: Exception) { return@postJsonStream }
+            logCacheUsage(obj)
             obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")?.let(response::accept)
         }
         return response.toMessage()
@@ -920,6 +961,7 @@ object AiClient {
             .put("model", config.effectiveModel)
             .put("max_tokens", ANTHROPIC_MAX_TOKENS)
             .put("messages", converted)
+        Reasoning.applyTo(body, config.aiProvider, config.reasoning)
         if (system.isNotEmpty()) body.put("system", system.toString())
         if (specs.isNotEmpty()) {
             body.put("tools", Tools.toAnthropicSchema(specs))
@@ -956,6 +998,7 @@ object AiClient {
         }
         postJsonStream(url, headers, body) { payload ->
             val obj = try { JSONObject(payload) } catch (_: Exception) { return@postJsonStream }
+            logCacheUsage(obj)
             response.accept(obj)
         }
         return response.toMessage()
@@ -1019,6 +1062,10 @@ object AiClient {
     /** Anthropic 响应 → OpenAI 形状的 assistant message,好让上面的循环原样处理。 */
     private fun anthropicToOpenAi(resp: JSONObject): JSONObject = AiResponseText.fromAnthropic(resp)
 
+    private fun logCacheUsage(response: JSONObject) {
+        cachedInputTokens(response)?.let { Log.i(TAG, "prompt cache: $it input tokens reused") }
+    }
+
     /**
      * 一次 POST。
      *
@@ -1050,7 +1097,7 @@ object AiClient {
             // HttpError 也是读完整个 body 之后才抛的,连接同样是干净的、可复用
             bodyDrained = true
             if (code !in 200..299) throw HttpError(code, text)
-            return JSONObject(text)
+            return JSONObject(text).also(::logCacheUsage)
         } finally {
             if (!bodyDrained) conn.disconnect()
         }

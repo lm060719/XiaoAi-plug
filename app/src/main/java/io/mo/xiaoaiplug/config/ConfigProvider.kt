@@ -33,6 +33,11 @@ object ConfigKeys {
     // 用小爱自己的 TTS 把我们的答案念出来(否则它只出卡片、全程沉默)
     const val SPEAK_ANSWER = "speak_answer"
     const val SHOW_THINKING = "show_thinking"
+    const val FILTER_TOOLS = "filter_tools"
+    const val REASONING = "reasoning"
+    const val FAST_MODE = "fast_mode"
+    const val PREWARM = "prewarm"
+    const val LOCAL_ANSWERS = "local_answers"
     // 长回答自动播报只念开头(见 hook/BriefSpeech),卡片和重播仍是全文。默认关。
     const val SPEAK_BRIEF = "speak_brief"
     // 边生成边播报(实验性,见 hook/StreamingSpeech)。默认关。
@@ -76,6 +81,7 @@ object ConfigKeys {
         BLOCK_VIEW_JUMP, JUMP_ALLOW_WORDS,
         BLOCK_WEB_SEARCH, WEB_SEARCH_ALLOW_WORDS,
         SPEAK_ANSWER, SHOW_THINKING, SPEAK_BRIEF, STREAM_SPEECH,
+        FILTER_TOOLS, REASONING, FAST_MODE, PREWARM, LOCAL_ANSWERS,
         ENABLED_TOOLS, SHELL_POLICY, USE_NATIVE_TOOLS, CONTEXT_ENABLED,
         CONTEXT_MAX_TURNS, CUSTOM_HEADERS, MAX_TOOL_ROUNDS, VISION_ENABLED, ISLAND_ENABLED,
         SKIP_TAKEOVER_ENABLED, SKIP_TAKEOVER_PATTERN, KEEP_NATIVE_SCREEN_CONTROL,

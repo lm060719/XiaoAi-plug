@@ -5,6 +5,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SpeechChunkerTest {
+    @Test fun firstLongClauseCanStartSpeechBeforeSentenceEnds() {
+        val chunker = SpeechChunker(false, 220)
+        val first = "今天北京天气很不错，"
+        assertEquals("", chunker.onDelta(first, false))
+        assertEquals(first, chunker.onDelta(first, true))
+        val rest = "下午可以出门散步，记得防晒"
+        assertEquals("", chunker.onDelta(first + rest, true))
+        assertEquals(rest, chunker.onComplete(first + rest))
+        assertEquals("", SpeechChunker(false, 220).onDelta("好的，我来帮你", true))
+        assertEquals("", SpeechChunker(false, 220).onDelta("现在一共有 120,000 人", true))
+        assertEquals("", SpeechChunker(false, 220).onDelta("短句<tool_call>天气很不错，", true))
+    }
 
     /** 模拟流式:每次多推几个字,收集交出的所有片段。 */
     private fun stream(chunker: SpeechChunker, text: String, step: Int = 3): List<String> {

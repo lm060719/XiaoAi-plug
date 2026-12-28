@@ -15,6 +15,7 @@ import io.mo.xiaoaiplug.config.AiConfig
 import io.mo.xiaoaiplug.config.AiProvider
 import io.mo.xiaoaiplug.config.ChatHistory
 import io.mo.xiaoaiplug.config.ConfigClient
+import io.mo.xiaoaiplug.config.ConnectionWarmup
 import io.mo.xiaoaiplug.config.ToolMarkup
 import io.mo.xiaoaiplug.hook.SettingsHook
 import io.mo.xiaoaiplug.hook.ReplyTurns
@@ -459,6 +460,7 @@ class HookEntry : IXposedHookLoadPackage {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val activity = param.thisObject as? android.app.Activity ?: return
                     HostForeground.onResume(activity)
+                    ConnectionWarmup.onResume(activity.applicationContext)
                     NativeIsland.onHostForeground()
                     resumeActiveCards()
                 }
@@ -2676,6 +2678,16 @@ class HookEntry : IXposedHookLoadPackage {
             private var lastRenderAt = 0L
             private var pendingToolLabels: List<String> = emptyList()
             private var answerNoted = false
+            override var firstVisibleNs: Long? = null
+            override var firstSpeechChunkNs: Long? = null
+
+            private fun offerSpeech(text: String) {
+                val stream = speech ?: return
+                val chunk = stream.chunker.onDelta(text, canStreamSpeak(key))
+                if (chunk.isBlank()) return
+                if (firstSpeechChunkNs == null) firstSpeechChunkNs = System.nanoTime()
+                stream.speak(chunk)
+            }
 
             private fun render(force: Boolean = false) {
                 if (!replyTurns.isCurrent(key)) return
@@ -2693,10 +2705,10 @@ class HookEntry : IXposedHookLoadPackage {
                 render()
             }
             override fun onDelta(text: String) {
-                // 边生成边播报:整句一出来就交出去(切句器自己会停在工具标记前)
-                speech?.let { it.speak(it.chunker.onDelta(text, canStreamSpeak(key))) }
                 // 工具标记不进正文；流式残片(如 <tool_c…)也先压住，别闪一下再消失。
                 val visible = ToolMarkup.visibleStream(text)
+                if (firstVisibleNs == null && visible.isNotBlank()) firstVisibleNs = System.nanoTime()
+                offerSpeech(text)
                 if (visible.isBlank()) return
                 if (!answerNoted) {
                     answerNoted = true
@@ -2730,7 +2742,8 @@ class HookEntry : IXposedHookLoadPackage {
             }
             override fun onComplete(text: String) {
                 // 只交整句;最后半句和收流在 speakAnswer 里做(失败的轮次走不到这里)
-                speech?.let { it.speak(it.chunker.onDelta(text, canStreamSpeak(key))) }
+                if (firstVisibleNs == null && text.isNotBlank()) firstVisibleNs = System.nanoTime()
+                offerSpeech(text)
                 presentation.onComplete(text)
                 render(force = true)
             }

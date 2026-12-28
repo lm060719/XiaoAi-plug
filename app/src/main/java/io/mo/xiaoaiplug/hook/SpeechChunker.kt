@@ -91,6 +91,14 @@ internal class SpeechChunker(private val brief: Boolean, private val maxChars: I
         val out = StringBuilder()
         while (consumed < limit) {
             var end = nextBoundary(roundText, consumed, limit)
+            // 只在第一句尚未结束时提前交出首个自然分句；不用英文逗号，避免拆开千分位。
+            if (!final && spoken == 0 && end < 0) {
+                val comma = roundText.indexOf('，', consumed)
+                if (comma in consumed until limit &&
+                    roundText.substring(consumed, comma).trim().length >= 8) {
+                    end = comma + 1
+                }
+            }
             if (end < 0) {
                 if (!final) break
                 end = limit

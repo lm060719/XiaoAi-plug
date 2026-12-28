@@ -73,7 +73,12 @@ data class AiConfig(
     // 图像理解:允许模型截图看屏幕。默认关。
     val visionEnabled: Boolean = false,
     // 超级岛：回答时在岛里显示任务进度。只通过 HyperIsland 上岛，没装就不显示。
-    val islandEnabled: Boolean = true
+    val islandEnabled: Boolean = true,
+    val filterTools: Boolean = false,
+    val reasoning: String = "",
+    val fastMode: Boolean = false,
+    val prewarm: Boolean = false,
+    val localAnswers: Boolean = false
 ) {
     /** 解析后的 MCP 服务配置列表 */
     val mcpServers: List<McpServerConfig> get() = McpServerConfig.parseList(mcpServersRaw)
@@ -98,7 +103,9 @@ data class AiConfig(
      *
      * 同样别直接读 [systemPrompt] —— 留空是"用默认",不是"不要系统提示词"。
      */
-    val effectiveSystemPrompt: String get() = systemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
+    val effectiveSystemPrompt: String get() = systemPrompt.ifBlank {
+        if (fastMode) FAST_SYSTEM_PROMPT else DEFAULT_SYSTEM_PROMPT
+    }
 
     /**
      * 配置是否齐全到能真发一次请求。
@@ -180,6 +187,11 @@ object ConfigClient {
             autoFixAccessibility = autoFixRaw == "true",
             mcpServersRaw = result?.getString(ConfigKeys.MCP_SERVERS).orEmpty(),
             showThinking = result?.getString(ConfigKeys.SHOW_THINKING) == "true",
+            filterTools = result?.getString(ConfigKeys.FILTER_TOOLS) == "true",
+            reasoning = result?.getString(ConfigKeys.REASONING).orEmpty(),
+            fastMode = result?.getString(ConfigKeys.FAST_MODE) == "true",
+            prewarm = result?.getString(ConfigKeys.PREWARM) == "true",
+            localAnswers = result?.getString(ConfigKeys.LOCAL_ANSWERS) == "true",
             speakBrief = result?.getString(ConfigKeys.SPEAK_BRIEF) == "true",
             streamSpeech = result?.getString(ConfigKeys.STREAM_SPEECH) == "true",
             customHeaders = result?.getString(ConfigKeys.CUSTOM_HEADERS).orEmpty(),
@@ -211,6 +223,11 @@ object ConfigClient {
             putString(ConfigKeys.WEB_SEARCH_ALLOW_WORDS, config.webSearchAllowWords)
             putString(ConfigKeys.SPEAK_ANSWER, config.speakAnswer.toString())
             putString(ConfigKeys.SHOW_THINKING, config.showThinking.toString())
+            putString(ConfigKeys.FILTER_TOOLS, config.filterTools.toString())
+            putString(ConfigKeys.REASONING, config.reasoning)
+            putString(ConfigKeys.FAST_MODE, config.fastMode.toString())
+            putString(ConfigKeys.PREWARM, config.prewarm.toString())
+            putString(ConfigKeys.LOCAL_ANSWERS, config.localAnswers.toString())
             putString(ConfigKeys.SPEAK_BRIEF, config.speakBrief.toString())
             putString(ConfigKeys.STREAM_SPEECH, config.streamSpeech.toString())
             putString(ConfigKeys.ENABLED_TOOLS, config.enabledTools)
