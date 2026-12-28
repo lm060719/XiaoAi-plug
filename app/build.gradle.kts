@@ -15,8 +15,8 @@ android {
         // miuix-blur 要求 minSdk 33（模糊靠 RenderEffect，低版本拿不到「液态玻璃」质感）。
         minSdk = 33
         targetSdk = 37
-        versionCode = 15
-        versionName = "1.1.1.5"
+        versionCode = 16
+        versionName = "1.1.2"
 
         ndk {
             abiFilters.addAll(listOf("arm64-v8a"))
