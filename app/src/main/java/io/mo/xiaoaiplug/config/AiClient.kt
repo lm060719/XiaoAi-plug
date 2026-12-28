@@ -390,10 +390,11 @@ object AiClient {
         }
         val capture = if (config.visionEnabled) VisionCapture() else null
         val query = intent.takeIf { config.filterTools && supplement.isNullOrBlank() }
-        val specs = if (query == SimpleQuery.CHAT) emptyList() else query?.let { intent ->
+        val narrowed = if (query == SimpleQuery.CHAT) emptyList() else query?.let { intent ->
             Tools.enabled(config.enabledTools).filter { it.name == intent.tool }.ifEmpty { null }
-        } ?: Tools.allSpecs(config.enabledTools, config.mcpServers)
-        val useNative = config.useNativeTools && nativeToolsSupported && specs.isNotEmpty()
+        }
+        var specs = narrowed ?: Tools.allSpecs(config.enabledTools, config.mcpServers)
+        val useNative = config.useNativeTools && nativeToolsSupported
         // 模型说"我没有这个能力"时,必须能一眼分清是**没给它工具**还是**给了它没用** ——
         // 光看答案分不出来,只能靠猜。
         Log.i(TAG, "offering ${specs.size} tools (native=$useNative): " +
@@ -401,21 +402,26 @@ object AiClient {
 
         val messages = JSONArray()
         var requestConfig = config
-        val sysParts = ArrayList<String>()
-        sysParts.add(config.effectiveSystemPrompt)
-        // 文本约定模式下必须把工具表告诉模型;原生模式下 tools 参数已经带了,再塞一遍是浪费 token。
-        if (!useNative && specs.isNotEmpty()) sysParts.add(Tools.toPromptSpec(specs))
         // 已有记忆无条件注入,**跟「记忆个性化录入」开关无关** —— 那个开关管的是模型能不能
         // 自己往里写(即 save_memory 工具的启停)。用户手填的记忆不该因为关了自动录入就失效。
         val memories = MemoryClient.list(ctx).let { if (config.fastMode) it.take(5) else it }
-        if (memories.isNotEmpty()) {
-            sysParts.add(
+        fun systemContent() = buildList {
+            add(config.effectiveSystemPrompt)
+            if (!useNative && specs.isNotEmpty()) add(Tools.toPromptSpec(specs))
+            if (memories.isNotEmpty()) add(
                 "以下是你记住的关于用户的信息，回答时自然地用上，不要主动复述或提起「我记得」：\n" +
                     memories.joinToString("\n") { "- $it" }
             )
-        }
-        if (sysParts.isNotEmpty()) {
-            messages.put(JSONObject().put("role", "system").put("content", sysParts.joinToString("\n\n")))
+        }.joinToString("\n\n")
+        val system = JSONObject().put("role", "system").put("content", systemContent())
+        messages.put(system)
+        // 用户可能中途改问另一件事，首句的工具筛选此后不再适用。
+        var filtered = narrowed != null
+        fun restoreToolsForSupplement() {
+            if (!filtered) return
+            specs = Tools.allSpecs(config.enabledTools, config.mcpServers)
+            filtered = false
+            if (!useNative) system.put("content", systemContent())
         }
         // 历史一律走 user/assistant 交替的普通消息,**不能**用 role=system ——
         // postAnthropic 会把所有 system 消息折进顶层 system 字段(见那边的注释),
@@ -444,6 +450,7 @@ object AiClient {
             // 不另起一条 user 消息：Anthropic 那边工具结果本身就是 user，连续两条会被部分代理拒绝。
             (supplement ?: nextSupplement())?.takeIf { it.isNotBlank() }?.let { text ->
                 supplement = null
+                restoreToolsForSupplement()
                 val last = messages.optJSONObject(messages.length() - 1)
                 if (last != null) {
                     when (val content = last.opt("content")) {
@@ -523,6 +530,7 @@ object AiClient {
                 // 放回上下文，再补一条用户要求，让模型按引导修订，而不是把引导丢掉。
                 val lateSteer = nextSupplement()?.takeIf { it.isNotBlank() }
                 if (lateSteer != null && iter < maxRounds - 1) {
+                    restoreToolsForSupplement()
                     Log.i(TAG, "late steer while finalizing, revising: $lateSteer")
                     NativeIsland.status("正在按引导调整…")
                     sink?.onDiscard()

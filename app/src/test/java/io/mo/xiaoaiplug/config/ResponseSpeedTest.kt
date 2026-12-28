@@ -52,6 +52,25 @@ class ResponseSpeedTest {
         assertEquals(0, cachedInputTokens(JSONObject("""{"message":{"usage":{"cache_read_input_tokens":0}}}""")))
     }
 
+    @Test fun promptPrefixIsStableAcrossEquivalentToolOrders() {
+        val a = Tools.enabled("weather,current_time,device_status")
+        val b = Tools.enabled("device_status,weather,current_time")
+        assertEquals(3, a.size)
+        assertEquals(Tools.toPromptSpec(a), Tools.toPromptSpec(b))
+        assertEquals(Tools.toOpenAiSchema(a).toString(), Tools.toOpenAiSchema(b).toString())
+        fun remote(vararg keys: String): Tools.Spec {
+            val props = JSONObject()
+            keys.forEach { props.put(it, JSONObject().put("type", "string")) }
+            return Tools.mcpToolToSpec(
+                McpTool("id", "local", "query", "", JSONObject().put("properties", props)),
+                McpServerConfig("id", "local", url = "https://test")
+            )
+        }
+        assertEquals(listOf("city", "day"), remote("day", "city").params.map { it.name })
+        assertEquals(Tools.toPromptSpec(listOf(remote("city", "day"))),
+            Tools.toPromptSpec(listOf(remote("day", "city"))))
+    }
+
     @Test fun compactPromptKeepsCustomTextAndSafety() {
         assertEquals(DEFAULT_SYSTEM_PROMPT, config.effectiveSystemPrompt)
         val fast = config.copy(fastMode = true)
