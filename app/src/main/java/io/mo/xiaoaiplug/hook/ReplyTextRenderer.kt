@@ -30,13 +30,12 @@ import kotlin.math.roundToInt
 internal object ReplyTextRenderer {
 
     private class TranscriptBlock(
-        val root: LinearLayout,
+        context: Context,
         val trail: LinearLayout,
         val loading: NativeThinkingIndicator?,
-        val answer: TextView,
         val stop: TextView,
-        val rows: MutableList<Row>
-    )
+        val rows: MutableList<Row> = ArrayList()
+    ) : LinearLayout(context)
 
     private sealed class Row(val view: View) {
         class Thinking(
@@ -71,15 +70,16 @@ internal object ReplyTextRenderer {
         if (answer.text.toString() != display.text) answer.text = display.text
         answer.visibility = if (display.text.isBlank()) View.GONE else View.VISIBLE
 
-        var block = blocks[answer]?.get()
-        if (block != null && answer.parent !== block.root) {
+        // 让视图树持有轨迹状态，避免 GC 后重复嵌套。弱引用仅用于找回换绑前的容器。
+        var block = (answer.parent as? TranscriptBlock) ?: blocks[answer]?.get()
+        if (block != null && answer.parent !== block) {
             // 卡片重新绑定/换容器时，旧 wrapper 必须摘掉；否则旧轨迹和旧停止按钮会和新的一份同时留在界面上。
-            (block.root.parent as? ViewGroup)?.removeView(block.root)
+            (block.parent as? ViewGroup)?.removeView(block)
             blocks.remove(answer)
             block = null
         }
         if (block == null && display.segments.isEmpty() && !display.waiting && !display.running) return
-        if (block == null || answer.parent !== block.root) {
+        if (block == null) {
             block = createBlock(answer) ?: return
             blocks[answer] = WeakReference(block)
         }
@@ -101,8 +101,10 @@ internal object ReplyTextRenderer {
         val originalParams = answer.layoutParams
         originalParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
 
-        val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val loading = NativeThinkingIndicator.create(context)
+        val trail = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val stop = TextView(context)
+        val root = TranscriptBlock(context, trail, loading, stop).apply { orientation = LinearLayout.VERTICAL }
         if (loading != null) {
             root.addView(loading.view, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -112,12 +114,11 @@ internal object ReplyTextRenderer {
                 rightMargin = answer.paddingRight
             })
         }
-        val trail = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         root.addView(trail, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ))
-        val stop = TextView(context).apply {
+        stop.apply {
             text = "停止"
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             isClickable = true
@@ -137,7 +138,7 @@ internal object ReplyTextRenderer {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ))
-        return TranscriptBlock(root, trail, loading, answer, stop, ArrayList())
+        return root
     }
 
     private fun syncRows(
