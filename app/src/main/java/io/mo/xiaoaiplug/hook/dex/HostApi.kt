@@ -3,6 +3,7 @@ package io.mo.xiaoaiplug.hook.dex
 /** Only this exact host build uses these R8 names. Never guess them on later builds. */
 internal class HostApi(version: Long) {
     val is8431 = version == 508004031L
+    val queryCard = if (is8431) "com.xiaomi.voiceassistant.instruction.card.stream.a" else null
     val baseCard = if (is8431) "com.xiaomi.voiceassistant.card.p" else "com.xiaomi.voiceassistant.card.a"
     val operationDialogId = if (is8431) "a" else "getDialogId"
     val chatInstance = if (is8431) "r" else "getInstance"

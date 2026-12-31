@@ -20,6 +20,7 @@ import io.mo.xiaoaiplug.config.ConnectionWarmup
 import io.mo.xiaoaiplug.config.ToolMarkup
 import io.mo.xiaoaiplug.hook.SettingsHook
 import io.mo.xiaoaiplug.hook.ReplyTurns
+import io.mo.xiaoaiplug.hook.QueryCardOrder
 import io.mo.xiaoaiplug.hook.BriefSpeech
 import io.mo.xiaoaiplug.hook.SpeechChunker
 import io.mo.xiaoaiplug.hook.StreamingSpeech
@@ -219,6 +220,7 @@ class HookEntry : IXposedHookLoadPackage {
     /** dialogId -> 会话状态。取代原先按 dialogId 关联的那 11 个表。 */
     private val sessions = ConcurrentHashMap<String, DialogSession>()
     private val replyTurns = ReplyTurns { android.os.SystemClock.elapsedRealtime() }
+    private val queryOrder = QueryCardOrder()
     private val replyCards = ReplyCards<Any>()
     private val cardSinks = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, WeakReference<Any>>())
     /** 卡片对象 -> 已加入的 sink（强引用）。同一张卡只能进一个容器，否则同一个模型会被渲染多份。 */
@@ -1459,6 +1461,20 @@ class HookEntry : IXposedHookLoadPackage {
                             // 怀疑它压根没被加进渲染列表。这个 hook 原来是静默的,
                             // "addCard 没被调用"和"调用了但卡没上屏"看不出区别 —— 一轮就几条,打得起。
                             val c = param.args.getOrNull(0)
+                            if (c != null && c.javaClass.name == api.queryCard) {
+                                val id = runCatching {
+                                    if (c.javaClass.getMethod(api["isHistoryCard"]).invoke(c) == true) null
+                                    else c.javaClass.getMethod(api["getDialogId"]).invoke(c) as? String
+                                }.getOrNull()
+                                if (!id.isNullOrBlank()) {
+                                    if (queryOrder.shouldSkip(id)) {
+                                        Log.i(TAG, "[reply-ui] skip late query for ${replyTurns.keyFor(id)}")
+                                        param.result = null
+                                        return
+                                    }
+                                    param.setObjectExtra("liveQueryId", id)
+                                }
+                            }
                             if (c != null && isNativeSwitchCard(c) && takenOverTurnNow()) {
                                 // 开关已由 quick_toggle 执行,小爱这张开关卡的执行被 hookSettingsSwitch 拦了,
                                 // 留着它只会显示一个和实际状态脱节的开关。
@@ -1492,6 +1508,9 @@ class HookEntry : IXposedHookLoadPackage {
                                     "${c?.javaClass?.name}@${System.identityHashCode(c)}")
                         }
                         override fun afterHookedMethod(param: MethodHookParam) {
+                            if (!param.hasThrowable()) {
+                                (param.getObjectExtra("liveQueryId") as? String)?.let(queryOrder::onAdded)
+                            }
                             if (param.getObjectExtra("replyCardAdd") == true) {
                                 replyAddDepth.set(((replyAddDepth.get() ?: 0) - 1).coerceAtLeast(0))
                                 if (param.hasThrowable()) param.args.getOrNull(0)?.let {
@@ -1584,8 +1603,22 @@ class HookEntry : IXposedHookLoadPackage {
                     replyAddDepth.set((replyAddDepth.get() ?: 0) + 1)
                     try {
                         val addCard = if (sink.javaClass.name == symbols.floatManagerClass) api.floatAdd else api.flowAdd
-                        sink.javaClass.getMethod(addCard, cl.loadClass(api.baseCard))
-                            .invoke(sink, card)
+                        val add = sink.javaClass.getMethod(addCard, cl.loadClass(api.baseCard))
+                        // 主动占位可能早于宿主下发问题。先走同一条原生卡片通道，保留立即显示和停止功能。
+                        val queryType = api.queryCard
+                        val turn = replyTurns.ownedCurrent()
+                        if (queryType != null && turn?.key == key && turn.text.isNotBlank()) {
+                            runCatching {
+                                queryOrder.beforeAnswer(dialogId) {
+                                    val query = cl.loadClass(queryType)
+                                        .getConstructor(Int::class.javaPrimitiveType, String::class.java, String::class.java)
+                                        .newInstance(0, turn.text, dialogId)
+                                    add.invoke(sink, query)
+                                    Log.i(TAG, "[reply-ui] added query before fallback key=$key")
+                                }
+                            }.onFailure { Log.w(TAG, "[reply-ui] query unavailable, keeping answer", it) }
+                        }
+                        add.invoke(sink, card)
                         cardSinks[card] = WeakReference(sink)
                         Log.i(TAG, "[reply-ui] added fallback key=$key card@${System.identityHashCode(card)}")
                     } catch (t: Throwable) {
