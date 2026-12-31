@@ -416,8 +416,12 @@ object AiClient {
         val system = JSONObject().put("role", "system").put("content", systemContent())
         messages.put(system)
         // 用户可能中途改问另一件事，首句的工具筛选此后不再适用。
+        var guard = ToolLoopGuard(userText)
+        var decision = ToolLoopGuard.Decision.CONTINUE
         var filtered = narrowed != null
-        fun restoreToolsForSupplement() {
+        fun restoreToolsForSupplement(text: String) {
+            guard = ToolLoopGuard(text)
+            decision = ToolLoopGuard.Decision.CONTINUE
             if (!filtered) return
             specs = Tools.allSpecs(config.enabledTools, config.mcpServers)
             filtered = false
@@ -450,7 +454,7 @@ object AiClient {
             // 不另起一条 user 消息：Anthropic 那边工具结果本身就是 user，连续两条会被部分代理拒绝。
             (supplement ?: nextSupplement())?.takeIf { it.isNotBlank() }?.let { text ->
                 supplement = null
-                restoreToolsForSupplement()
+                restoreToolsForSupplement(text)
                 val last = messages.optJSONObject(messages.length() - 1)
                 if (last != null) {
                     when (val content = last.opt("content")) {
@@ -472,22 +476,25 @@ object AiClient {
             thinking.nextRound()
             // 第 0 轮还没有任何工具结果,不存在"凭已有结果作答",所以收尾轮最早从第 1 轮起。
             val forceAnswer = iter > 0 && (
-                actionBlocked ||
+                actionBlocked || decision == ToolLoopGuard.Decision.FINISH ||
                     iter == maxRounds - 1 ||
                     System.currentTimeMillis() - loopStart > loopBudgetMs
                 )
             if (forceAnswer) {
                 Log.i(TAG, "forcing final answer at iter=$iter (blocked=$actionBlocked, " +
                         "elapsed=${System.currentTimeMillis() - loopStart}ms)")
+            }
+            val hint = if (forceAnswer) FORCE_ANSWER_NUDGE else decision.hint
+            if (hint.isNotEmpty()) {
                 // 提示并进最后一条(工具结果)里,不另起 user 消息 —— Anthropic 那边
                 // 工具结果本身就是 user 消息,再追加一条就成了两条连续 user,有的代理端点不收。
                 val last = messages.getJSONObject(messages.length() - 1)
                 when (val content = last.opt("content")) {
                     // 截图轮的消息 content 是数组(text + image_url)，直接拼字符串会把图片吃掉
                     is JSONArray -> content.put(
-                        JSONObject().put("type", "text").put("text", FORCE_ANSWER_NUDGE)
+                        JSONObject().put("type", "text").put("text", hint)
                     )
-                    else -> last.put("content", last.optString("content") + "\n\n" + FORCE_ANSWER_NUDGE)
+                    else -> last.put("content", last.optString("content") + "\n\n" + hint)
                 }
             }
 
@@ -530,7 +537,7 @@ object AiClient {
                 // 放回上下文，再补一条用户要求，让模型按引导修订，而不是把引导丢掉。
                 val lateSteer = nextSupplement()?.takeIf { it.isNotBlank() }
                 if (lateSteer != null && iter < maxRounds - 1) {
-                    restoreToolsForSupplement()
+                    restoreToolsForSupplement(lateSteer)
                     Log.i(TAG, "late steer while finalizing, revising: $lateSteer")
                     NativeIsland.status("正在按引导调整…")
                     sink?.onDiscard()
@@ -573,6 +580,12 @@ object AiClient {
                 (if (calls.size == 1) "工具" else "工具×${calls.size}")
                         to System.currentTimeMillis() - toolAt
             )
+            decision = guard.observe(calls.mapIndexed { index, call ->
+                ToolLoopGuard.Observation(call.name, call.args, runs[index].result)
+            })
+            if (decision != ToolLoopGuard.Decision.CONTINUE) {
+                Log.i(TAG, "tool loop guard iter=$iter decision=$decision")
+            }
             val results = runs.map { it.result }
             sink?.onToolResults(calls.zip(runs).map { (call, run) -> toolResultInfo(call, run) })
             if (results.any { it.startsWith(Tools.MUTATING_BLOCKED) }) actionBlocked = true
