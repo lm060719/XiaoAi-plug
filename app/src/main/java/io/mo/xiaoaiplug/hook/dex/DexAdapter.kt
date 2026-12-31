@@ -55,7 +55,7 @@ object DexAdapter {
                     when { published != null -> "手动扫描结果"; memory != null -> "内存缓存"; else -> "本地缓存" },
                     SystemClock.elapsedRealtime() - start, hit)
             } else {
-                var scan = scanApk(apkPath)
+                var scan = scanApk(apkPath, version)
                 if (identity(apkPath, version) != identity) {
                     scan = DexScanResult.failed("扫描期间小爱 APK 已变化，请重试")
                 }
@@ -75,12 +75,12 @@ object DexAdapter {
         ApkIdentity(it.absolutePath, version, it.lastModified(), it.length())
     }
 
-    private fun scanApk(path: String): DexScanResult = try {
+    private fun scanApk(path: String, version: Long): DexScanResult = try {
         if (!nativeLibraryLoaded) {
             System.loadLibrary("dexkit")
             nativeLibraryLoaded = true
         }
-        DexKitBridge.create(path).use { DexFingerprints.scan(it, TargetSymbols()) }
+        DexKitBridge.create(path).use { DexFingerprints.scan(it, TargetSymbols(), version) }
     } catch (t: Throwable) {
         Log.e(TAG, "DexKit scan failed; unresolved symbols disabled", t)
         DexScanResult.failed(t.javaClass.simpleName)

@@ -25,7 +25,8 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            // LSPosed 从模块 APK 直接加载 libdexkit.so，需要未压缩且按页对齐的 so。
+            useLegacyPackaging = false
         }
     }
 

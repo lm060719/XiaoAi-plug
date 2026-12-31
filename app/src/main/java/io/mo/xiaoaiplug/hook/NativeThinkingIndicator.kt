@@ -82,8 +82,10 @@ internal class NativeThinkingIndicator private constructor(
 
         fun create(context: Context): NativeThinkingIndicator? = try {
             val type = context.classLoader.loadClass(CLASS_NAME).asSubclass(View::class.java)
-            val show = type.getMethod("show")
-            val release = type.getMethod("releaseResources")
+            val version = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+            val api = io.mo.xiaoaiplug.hook.dex.HostApi(version)
+            val show = type.getMethod(api["show"])
+            val release = type.getMethod(api["releaseResources"])
             val view = type.getConstructor(Context::class.java).newInstance(context)
             NativeThinkingIndicator(view, show, release)
         } catch (t: Exception) {

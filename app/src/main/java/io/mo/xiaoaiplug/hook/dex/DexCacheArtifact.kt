@@ -34,11 +34,11 @@ data class DexCacheArtifact(
 
     companion object {
         // 8:新增可选符号 streamingTtsClass / miClawRegistryClass(边生成边播报)
-        const val SCHEMA_VERSION = 8
+        // 9: 8.4.31.1515 的方法也已混淆，旧扫描可能误命中音轨伴生类。
+        const val SCHEMA_VERSION = 9
 
         /**
-         * 模块交给小爱的扫描结果还能不能用。小爱进程里加载不了 libdexkit,自己扫必然失败,
-         * 所以这份结果失效(升了 [SCHEMA_VERSION]、小爱更新了、或从没扫过)= 插件整体停用。
+         * 模块交给小爱的扫描结果还能不能用。缓存格式或宿主 APK 变化后需要重扫。
          * 模块 App 启动时用它判断要不要自动重扫。
          *
          * 部分命中的结果**不算**失效:那是同一个 APK 上扫过的真实结论,重扫也还是那样,

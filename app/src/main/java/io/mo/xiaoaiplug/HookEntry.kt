@@ -1,5 +1,6 @@
 package io.mo.xiaoaiplug
 
+import io.mo.xiaoaiplug.hook.dex.HostApi
 import android.app.Notification
 import android.content.Context
 import android.os.Handler
@@ -149,6 +150,7 @@ class HookEntry : IXposedHookLoadPackage {
 
     @Volatile
     private var symbols = TargetSymbols()
+    private var api = HostApi(0L)
 
     /** 把本模块进程里的 ModuleStatus.isActive() 替换成返回 true(见 ModuleStatus 的注释)。 */
     private fun hookSelfProbe(cl: ClassLoader) {
@@ -382,6 +384,7 @@ class HookEntry : IXposedHookLoadPackage {
                             "解析失败，相关功能停用", 0L
                         )
                     }
+                    api = HostApi(version)
                     symbols = resolution.scan.symbols
                     installHostHooks(lpparam.classLoader)
                     // Secondary processes must not overwrite the main process's status.
@@ -598,7 +601,7 @@ class HookEntry : IXposedHookLoadPackage {
         } catch (t: Throwable) { null }
         if (floatManagerClass != null) {
             for (m in floatManagerClass.declaredMethods) {
-                if (m.name in listOf("hideFloatCard", "resetUiStateAsCapsuleShow")) {
+                if (m.name == "hideFloatCard" || (m.name == api.floatReset && m.parameterCount == 0)) {
                     try {
                         XposedBridge.hookMethod(m, object : XC_MethodHook() {
                             override fun afterHookedMethod(param: MethodHookParam) {
@@ -642,7 +645,7 @@ class HookEntry : IXposedHookLoadPackage {
             return
         }
         val method = clazz.declaredMethods.firstOrNull {
-            it.name == "processed" && it.parameterTypes.size == 1
+            it.name == api["processed"] && it.parameterTypes.size == 1
         }
         if (method == null) {
             Log.i(TAG, "${symbols.asrProcessorClass}.processed(Instruction) not found")
@@ -759,7 +762,7 @@ class HookEntry : IXposedHookLoadPackage {
             Log.i(TAG, "${symbols.toastOperationClass} not found: $e")
             return
         }
-        val baseCard = cl.loadClass("com.xiaomi.voiceassistant.card.a")
+        val baseCard = cl.loadClass(api.baseCard)
         val targets = clazz.declaredMethods.filter {
             it.parameterTypes.contentEquals(arrayOf(Integer.TYPE)) &&
                 baseCard.isAssignableFrom(it.returnType) &&
@@ -777,7 +780,7 @@ class HookEntry : IXposedHookLoadPackage {
                             val card = param.result ?: return
                             val op = param.thisObject
                             val opDialogId = try {
-                                op.javaClass.getMethod("getDialogId").invoke(op) as? String
+                                op.javaClass.getMethod(api.operationDialogId).invoke(op) as? String
                             } catch (t: Throwable) { null }.orEmpty()
                             // 注意:这类固定话术 Operation 的 dialogId 是合成字面量
                             // ("fakeDialogId"/"fakeErrorDialogId"),**不是**真实对话 id,
@@ -853,7 +856,8 @@ class HookEntry : IXposedHookLoadPackage {
             return
         }
         val targets = clazz.declaredMethods.filter {
-            it.name == "executeActionsAsync" || it.name == "execute"
+            it.name in api.actions && (!api.is8431 ||
+                it.parameterTypes.firstOrNull()?.name == "com.xiaomi.ai.api.Agent\$Action")
         }
         if (targets.isEmpty()) {
             Log.i(TAG, "${symbols.agentActionClass}.executeActionsAsync not found")
@@ -972,7 +976,7 @@ class HookEntry : IXposedHookLoadPackage {
         }
         for (m in clazz.declaredMethods) {
             val p = m.parameterTypes
-            if (m.name != "change" || p.size != 3 || p[0] != Context::class.java ||
+            if (m.name != api["change"] || p.size != 3 || p[0] != Context::class.java ||
                 p[1] != String::class.java || p[2] != Integer.TYPE) continue
             try {
                 XposedBridge.hookMethod(m, object : XC_MethodHook() {
@@ -999,10 +1003,10 @@ class HookEntry : IXposedHookLoadPackage {
 
     /**
      * 小爱的开关面板卡(手电筒 / Wi-Fi…下面那张带开关和「设置」的卡)。类名是混淆的,
-     * 但 getCardName() 返回字面量 "SwitchPanelCard",是卡片基类方法的重写,不会被混淆。
+     * getCardName() 返回字面量 "SwitchPanelCard"，8.4.31.1515 也混淆了这个方法名。
      */
     private fun isNativeSwitchCard(card: Any): Boolean = runCatching {
-        card.javaClass.getMethod("getCardName").invoke(card) == "SwitchPanelCard"
+        card.javaClass.getMethod(api["getCardName"]).invoke(card) == "SwitchPanelCard"
     }.getOrDefault(false)
 
     private val operationFrameCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -1223,7 +1227,7 @@ class HookEntry : IXposedHookLoadPackage {
             return
         }
         val method = try {
-            clazz.getDeclaredMethod("startActivitySafely", android.content.Intent::class.java, String::class.java)
+            clazz.getDeclaredMethod(api["startActivitySafely"], android.content.Intent::class.java, String::class.java)
         } catch (e: Throwable) {
             Log.i(TAG, "m2.startActivitySafely(Intent,String) not found: $e")
             return
@@ -1312,7 +1316,7 @@ class HookEntry : IXposedHookLoadPackage {
         // insert(Object)。只挂其中一个会漏 —— m() 里是 getInstance().insert(eVar),静态类型
         // 就是 e,直接调真方法绕开 bridge。所以两个重载全挂上。
         val methods = clazz.declaredMethods.filter {
-            it.name == "insert" && it.parameterTypes.size == 1
+            it.name == api["insert"] && it.parameterTypes.size == 1
         }
         if (methods.isEmpty()) {
             Log.i(TAG, "ChatDbManager.insert(bean) not found")
@@ -1327,11 +1331,11 @@ class HookEntry : IXposedHookLoadPackage {
                         val bean = param.args[0] ?: return
                         // 只管小爱说的话(isSend=0),用户自己的提问要留在历史里
                         val isSend = try {
-                            bean.javaClass.getMethod("getIsSend").invoke(bean) as? Int ?: 0
+                            bean.javaClass.getMethod(api["getIsSend"]).invoke(bean) as? Int ?: 0
                         } catch (t: Throwable) { 0 }
                         if (isSend > 0) return
                         val text = try {
-                            bean.javaClass.getMethod("getUserContent").invoke(bean) as? String
+                            bean.javaClass.getMethod(api["getUserContent"]).invoke(bean) as? String
                         } catch (t: Throwable) { null } ?: return
                         if (!shouldSuppressHistory(text)) return
                         Log.i(TAG, "suppress history insert: ${text.take(40)}")
@@ -1376,8 +1380,8 @@ class HookEntry : IXposedHookLoadPackage {
         try {
             writingHistory.set(true)
             val clazz = cl.loadClass(symbols.chatDbManagerClass)
-            val instance = clazz.getMethod("getInstance").invoke(null) ?: return
-            clazz.getDeclaredMethod("recordToSpeak", String::class.java).invoke(instance, answer)
+            val instance = clazz.getMethod(api.chatInstance).invoke(null) ?: return
+            clazz.getDeclaredMethod(api["recordToSpeak"], String::class.java).invoke(instance, answer)
             Log.i(TAG, "answer written to history dialogId=$dialogId")
         } catch (t: Throwable) {
             Log.i(TAG, "writeAnswerToHistory failed dialogId=$dialogId: $t")
@@ -1441,9 +1445,11 @@ class HookEntry : IXposedHookLoadPackage {
                 Log.i(TAG, "$className not found: $e")
                 continue
             }
+            val addCard = if (className == symbols.floatManagerClass) api.floatAdd else api.flowAdd
             for (m in clazz.declaredMethods) {
-                if (m.name != "addCard") continue
+                if (m.name != addCard) continue
                 if (m.parameterTypes.size != 1) continue
+                if (api.is8431 && m.parameterTypes[0].name != api.baseCard) continue
                 try {
                     XposedBridge.hookMethod(m, object : XC_MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
@@ -1531,13 +1537,13 @@ class HookEntry : IXposedHookLoadPackage {
         if (!replyTurns.ownsCurrent()) return null
         if (listOf(symbols.rnCardClass, symbols.flowToastCardClass).filter { it.isNotBlank() }
                 .none { runCatching { cl.loadClass(it).isInstance(incoming) }.getOrDefault(false) }) return null
-        val history = runCatching { incoming.javaClass.getMethod("isHistoryCard").invoke(incoming) as? Boolean }.getOrNull()
+        val history = runCatching { incoming.javaClass.getMethod(api["isHistoryCard"]).invoke(incoming) as? Boolean }.getOrNull()
         if (history == true) return null
-        val id = runCatching { incoming.javaClass.getMethod("getDialogId").invoke(incoming) as? String }.getOrNull()
+        val id = runCatching { incoming.javaClass.getMethod(api["getDialogId"]).invoke(incoming) as? String }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: return null
         val key = replyTurns.attachOutput(id) ?: return null
         if (!replyTurns.isCurrent(key)) return null
-        val position = runCatching { incoming.javaClass.getMethod("getInsertPosition").invoke(incoming) as Int }.getOrDefault(0)
+        val position = runCatching { incoming.javaClass.getMethod(api["getInsertPosition"]).invoke(incoming) as Int }.getOrDefault(0)
         val card = nativeReplyCard(cl, key, id, position)
         session(id).takenOver = true
         session(id).pendingViewAnswer = true
@@ -1551,7 +1557,7 @@ class HookEntry : IXposedHookLoadPackage {
             val type = cl.loadClass(symbols.flowToastCardClass)
             val text = replyDisplayText(key, utteranceAnswers[key] ?: sessionOrNull(dialogId)?.aiAnswer)
             val card = type.getConstructor(Integer.TYPE, String::class.java).newInstance(position, cardModelText(text))
-            type.getMethod("setDialogId", String::class.java).invoke(card, dialogId)
+            type.getMethod(api["setDialogId"], String::class.java).invoke(card, dialogId)
             activeReplyPresentation?.takeIf { it.first == key }?.second?.let { cardPresentations[card] = it }
             ourCardTexts[System.identityHashCode(card)] = text
             Log.i(TAG, "[reply-ui] created key=$key card@${System.identityHashCode(card)}")
@@ -1571,13 +1577,14 @@ class HookEntry : IXposedHookLoadPackage {
                 s.pendingViewAnswer = true
                 val text = replyDisplayText(key, s.aiAnswer ?: utteranceAnswers[key] ?: fallback)
                 ourCardTexts[System.identityHashCode(card)] = text
-                card.javaClass.getMethod("updateCardText", String::class.java).invoke(card, cardModelText(text))
+                card.javaClass.getMethod(api["updateCardText"], String::class.java).invoke(card, cardModelText(text))
                 // 同一张卡只能进一个 sink；WeakReference 会因容器短暂不可达而误判，导致同一模型被加两次。
                 val sink = activeCardSink?.get() ?: resolveFloatManager()
                 if (sink != null && cardAddedToSink.putIfAbsent(card, sink) == null) {
                     replyAddDepth.set((replyAddDepth.get() ?: 0) + 1)
                     try {
-                        sink.javaClass.getMethod("addCard", cl.loadClass("com.xiaomi.voiceassistant.card.a"))
+                        val addCard = if (sink.javaClass.name == symbols.floatManagerClass) api.floatAdd else api.flowAdd
+                        sink.javaClass.getMethod(addCard, cl.loadClass(api.baseCard))
                             .invoke(sink, card)
                         cardSinks[card] = WeakReference(sink)
                         Log.i(TAG, "[reply-ui] added fallback key=$key card@${System.identityHashCode(card)}")
@@ -1606,7 +1613,7 @@ class HookEntry : IXposedHookLoadPackage {
             return
         }
         for (m in clazz.declaredMethods) {
-            if (m.name != "bindView") continue
+            if (m.name != api["bindView"]) continue
             try {
                 XposedBridge.hookMethod(m, object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
@@ -1673,7 +1680,7 @@ class HookEntry : IXposedHookLoadPackage {
         // 那张赢 —— 但那是顺序运气。顺序一旦反过来,我们就攥着一张改不了字的卡,
         // 答案永远不上屏,现象就是"这轮没有卡片"。只认真正能改字的。
         val updater = try {
-            card.javaClass.getMethod("updateCardText", String::class.java)
+            card.javaClass.getMethod(api["updateCardText"], String::class.java)
         } catch (t: Throwable) {
             Log.i(TAG, "skip non-updatable card@$hash class=${card.javaClass.name}")
             return false
@@ -1716,7 +1723,8 @@ class HookEntry : IXposedHookLoadPackage {
         while (c != null && c != Any::class.java) {
             for (f in c.declaredFields) {
                 val v = runCatching { f.isAccessible = true; f.get(card) }.getOrNull() ?: continue
-                if (runCatching { v.javaClass.getMethod("getToastTv") }.isSuccess) {
+                val getter = runCatching { v.javaClass.getMethod(api["getToastTv"]) }.getOrNull() ?: continue
+                if (android.widget.TextView::class.java.isAssignableFrom(getter.returnType)) {
                     if (cachedVhField == null) {
                         Log.i(TAG, "[vh] view holder field = ${c.simpleName}.${f.name}" +
                                 " type=${v.javaClass.name}")
@@ -1743,7 +1751,7 @@ class HookEntry : IXposedHookLoadPackage {
                         " class=${card.javaClass.name} cachedField=${cachedVhField?.name ?: "(none yet)"}")
                 return
             }
-            val tv = vh.javaClass.getMethod("getToastTv").invoke(vh) as? android.widget.TextView
+            val tv = vh.javaClass.getMethod(api["getToastTv"]).invoke(vh) as? android.widget.TextView
             if (tv == null) {
                 Log.i(TAG, "forceShow: toastTv is null, card@${System.identityHashCode(card)}")
                 return
@@ -1791,13 +1799,13 @@ class HookEntry : IXposedHookLoadPackage {
             return
         }
         for (m in clazz.declaredMethods) {
-            if (m.name == "rnStartReceiveInstruction") {
+            if (m.name == api["rnStartReceiveInstruction"]) {
                 try {
                     XposedBridge.hookMethod(m, object : XC_MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             try {
                                 val card = param.thisObject
-                                val dialogId = card.javaClass.getMethod("getDialogId")
+                                val dialogId = card.javaClass.getMethod(api["getDialogId"])
                                     .invoke(card) as? String ?: return
                                 Log.i(TAG, "[rn] js ready dialogId=$dialogId hash=${System.identityHashCode(card)}")
                                 if (dialogId.isNotBlank()) {
@@ -1865,7 +1873,7 @@ class HookEntry : IXposedHookLoadPackage {
                     XposedBridge.hookMethod(m, object : XC_MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             try {
-                                val dialogId = param.thisObject.javaClass.getMethod("getDialogId")
+                                val dialogId = param.thisObject.javaClass.getMethod(api["getDialogId"])
                                     .invoke(param.thisObject) as? String ?: return
                                 val s = sessionOrNull(dialogId)
                                 if (s != null && s.takenOver && !s.injected.get()) {
@@ -1887,7 +1895,7 @@ class HookEntry : IXposedHookLoadPackage {
     // 诊断用:记录每次真实创建的卡片子类,对比"写诗"和"你是谁"两种场景下卡片创建序列的差异
     private fun hookCardBaseDiagnostic(cl: ClassLoader) {
         val clazz = try {
-            cl.loadClass("com.xiaomi.voiceassistant.card.a")
+            cl.loadClass(api.baseCard)
         } catch (e: Throwable) {
             Log.i(TAG, "com.xiaomi.voiceassistant.card.a not found: $e")
             return
@@ -1895,14 +1903,14 @@ class HookEntry : IXposedHookLoadPackage {
         XposedBridge.hookAllConstructors(clazz, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val dialogId = try {
-                    param.thisObject.javaClass.getMethod("getDialogId").invoke(param.thisObject)
+                    param.thisObject.javaClass.getMethod(api["getDialogId"]).invoke(param.thisObject)
                 } catch (t: Throwable) { null }
                 Log.i(TAG, "[card] new ${param.thisObject.javaClass.name} dialogId=$dialogId hash=${System.identityHashCode(param.thisObject)}")
             }
         })
         for (name in listOf("onCardVisible", "onCardInvisible", "onCardDetached", "removeCard")) {
             for (m in clazz.declaredMethods) {
-                if (m.name == name) {
+                if (m.name == api[name]) {
                     try {
                         XposedBridge.hookMethod(m, object : XC_MethodHook() {
                             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -2032,21 +2040,21 @@ class HookEntry : IXposedHookLoadPackage {
         }
         for (name in listOf("bindView", "onCardAttached", "onCardInvisible", "onCardDetached", "onCardRemoved", "onDestroy")) {
             for (m in clazz.declaredMethods) {
-                if (m.name == name) {
+                if (m.name == api[name]) {
                     try {
                         XposedBridge.hookMethod(m, object : XC_MethodHook() {
                             override fun afterHookedMethod(param: MethodHookParam) {
                                 try {
                                     val card = param.thisObject
                                     if (name in listOf("onCardInvisible", "onCardDetached", "onCardRemoved", "onDestroy")) {
-                                        val id = card.javaClass.getMethod("getDialogId").invoke(card) as? String
+                                        val id = card.javaClass.getMethod(api["getDialogId"]).invoke(card) as? String
                                         if (id == null || !replyTurns.isCurrentDialog(id)) return
                                         if (replyTurns.keyFor(id)?.let { replyCards.get(it) } != null) return
                                         Log.i(TAG, "[rn] card exit/invisible ($name), stopping TTS")
                                         stopOurTts()
                                         return
                                     }
-                                    val getDialogId = card.javaClass.getMethod("getDialogId")
+                                    val getDialogId = card.javaClass.getMethod(api["getDialogId"])
                                     val dialogId = getDialogId.invoke(card) as? String ?: return
                                     if (dialogId.isNotBlank()) {
                                         captureRnCard(card, dialogId)
@@ -2077,7 +2085,7 @@ class HookEntry : IXposedHookLoadPackage {
             return
         }
         val method = try {
-            clazz.getDeclaredMethod("sendStreamData", String::class.java, String::class.java)
+            clazz.getDeclaredMethod(api["sendStreamData"], String::class.java, String::class.java)
         } catch (e: Throwable) {
             Log.i(TAG, "sendStreamData method not found: $e")
             return
@@ -2299,7 +2307,7 @@ class HookEntry : IXposedHookLoadPackage {
             return null
         }
         return StreamingSpeech(
-            cl, symbols.streamingTtsClass, symbols.miClawRegistryClass,
+            api, cl, symbols.streamingTtsClass, symbols.miClawRegistryClass,
             SpeechChunker(brief = config.speakBrief, maxChars = MAX_SPEAK_CHARS),
             clean = ::cleanForSpeech,
             beforeStart = ::muteAudio,
@@ -2317,7 +2325,7 @@ class HookEntry : IXposedHookLoadPackage {
         if (name.isBlank()) return
         try {
             val clazz = cl.loadClass(name)
-            val guarded = setOf("onStreamStart", "onTextReceived", "onStreamFinish")
+            val guarded = setOf(api["onStreamStart"], api["onTextReceived"], api["onStreamFinish"])
             val methods = clazz.declaredMethods.filter { it.name in guarded }
             for (method in methods) {
                 XposedBridge.hookMethod(method, object : XC_MethodHook() {
@@ -2342,8 +2350,8 @@ class HookEntry : IXposedHookLoadPackage {
             injectingNow.set(true)
             val clazz = cl.loadClass(symbols.speakContentClass)
             val instance = kotlinObjectInstance(clazz) ?: return
-            clazz.getMethod("clean").invoke(instance)
-            clazz.getMethod("addFragment", String::class.java, String::class.java)
+            clazz.getMethod(api["clean"]).invoke(instance)
+            clazz.getMethod(api["addFragment"], String::class.java, String::class.java)
                 .invoke(instance, dialogId, text)
             Log.i(TAG, "speak content synced dialogId=$dialogId")
         } catch (t: Throwable) {
@@ -2357,9 +2365,9 @@ class HookEntry : IXposedHookLoadPackage {
     private fun hookNativeAudio(cl: ClassLoader) {
         try {
             val clazz = cl.loadClass(symbols.audioTrackManagerClass)
-            val getTrack = clazz.getMethod("getAudioTrackByName", String::class.java)
+            val getTrack = clazz.getMethod(api["getAudioTrackByName"], String::class.java)
             val methods = clazz.declaredMethods.filter {
-                it.name in setOf("startPlay", "startGroupPlay", "resumePlay", "put") &&
+                it.name in api.playback &&
                     !java.lang.reflect.Modifier.isStatic(it.modifiers) && it.returnType == Void.TYPE
             }
             for (method in methods) {
@@ -2387,10 +2395,10 @@ class HookEntry : IXposedHookLoadPackage {
     private fun hookAuthoritativeText(cl: ClassLoader) {
         try {
             XposedHelpers.findAndHookMethod(cl.loadClass(symbols.rnCardClass),
-                "configCardPressMenu", JSONObject::class.java, object : XC_MethodHook() {
+                api["configCardPressMenu"], JSONObject::class.java, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         try {
-                            val id = param.thisObject.javaClass.getMethod("getDialogId")
+                            val id = param.thisObject.javaClass.getMethod(api["getDialogId"])
                                 .invoke(param.thisObject) as? String ?: return
                             if (!isOurs(id) || !replyTurns.isCurrentDialog(id)) return
                             val answer = sessionOrNull(id)?.aiAnswer.orEmpty()
@@ -2407,7 +2415,7 @@ class HookEntry : IXposedHookLoadPackage {
         } catch (t: Throwable) { Log.w(TAG, "press menu guard unavailable: $t") }
         try {
             XposedHelpers.findAndHookMethod(cl.loadClass(symbols.speakContentClass),
-                "addFragment", String::class.java, String::class.java, object : XC_MethodHook() {
+                api["addFragment"], String::class.java, String::class.java, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         if (injectingNow.get() == true) return
                         val id = param.args[0] as? String ?: return
@@ -2437,7 +2445,7 @@ class HookEntry : IXposedHookLoadPackage {
             try {
                 val clazz = cl.loadClass(symbols.toastStreamPlayerClass)
                 kotlinObjectInstance(clazz)?.let { instance ->
-                    clazz.getMethod("stopPlay").invoke(instance)
+                    clazz.getMethod(api["stopPlay"]).invoke(instance)
                     Log.i(TAG, "stopped ToastStreamPlayer TTS")
                 }
             } catch (t: Throwable) { }
@@ -2445,10 +2453,10 @@ class HookEntry : IXposedHookLoadPackage {
             // 2. 停止备用 TTS 引擎 (原 com.xiaomi.voiceassistant.l2, 新版 m2)
             try {
                 val ttsClazz = cl.loadClass(symbols.ttsBridgeClass)
-                val instance = ttsClazz.getMethod("getInstance").invoke(null)
+                val instance = ttsClazz.getMethod(api.ttsInstance).invoke(null)
                 if (instance != null) {
                     // 新版把停播接口从 stop/stopPlay/stopSpeak 改成了 stopTTS,全部尝试一遍
-                    for (m in listOf("stopTTS", "stop", "stopPlay", "stopSpeak")) {
+                    for (m in api.ttsStops) {
                         try {
                             ttsClazz.getMethod(m).invoke(instance)
                         } catch (t: Throwable) { }
@@ -2474,10 +2482,10 @@ class HookEntry : IXposedHookLoadPackage {
         return try {
             val clazz = cl.loadClass(symbols.toastStreamPlayerClass)
             val instance = kotlinObjectInstance(clazz) ?: return false
-            clazz.getMethod("stopPlay").invoke(instance)
+            clazz.getMethod(api["stopPlay"]).invoke(instance)
             resetPlayTtsConfig(clazz, instance)
             // speakTts 成功返回合成事件 id,文本为空时返回 null
-            val speakId = clazz.getMethod("speakTts", String::class.java).invoke(instance, text)
+            val speakId = clazz.getMethod(api["speakTts"], String::class.java).invoke(instance, text)
             speakId != null
         } catch (t: Throwable) {
             Log.i(TAG, "speakViaToastPlayer failed: $t")
@@ -2492,7 +2500,7 @@ class HookEntry : IXposedHookLoadPackage {
     // 卡片喇叭重播也走 speakTts,置空后重播我们的答案同样是设置里的音色。
     private fun resetPlayTtsConfig(clazz: Class<*>, instance: Any) {
         try {
-            clazz.methods.first { it.name == "setPlayTtsConfig" && it.parameterTypes.size == 1 }
+            clazz.methods.first { it.name == api["setPlayTtsConfig"] && it.parameterTypes.size == 1 }
                 .invoke(instance, null)
         } catch (t: Throwable) {
             Log.i(TAG, "reset play tts config failed: $t")
@@ -2595,7 +2603,7 @@ class HookEntry : IXposedHookLoadPackage {
 
     private fun stopTrack(track: Any): Boolean {
         var ok = false
-        for (name in listOf("stopPlayAndClearQueue", "stop")) {
+        for (name in listOf(api["stopPlayAndClearQueue"], api.trackStop)) {
             try {
                 track.javaClass.getMethod(name).invoke(track)
                 ok = true
@@ -2608,7 +2616,7 @@ class HookEntry : IXposedHookLoadPackage {
 
     private fun muteMainTrackOnly(clazz: Class<*>) {
         try {
-            val track = clazz.getMethod("getMainAudioTrack").invoke(null) ?: return
+            val track = clazz.getMethod(api["getMainAudioTrack"]).invoke(null) ?: return
             stopTrack(track)
             Log.i(TAG, "muted main audio track (registry unavailable)")
         } catch (t: Throwable) {
@@ -2764,7 +2772,7 @@ class HookEntry : IXposedHookLoadPackage {
             if (!replyTurns.isCurrent(key)) return@post
             try {
                 ourCardTexts[System.identityHashCode(card)] = text
-                card.javaClass.getMethod("updateCardText", String::class.java).invoke(card, cardModelText(text))
+                card.javaClass.getMethod(api["updateCardText"], String::class.java).invoke(card, cardModelText(text))
                 forceShowToastViewHolder(card, text)
             } catch (t: Throwable) { Log.w(TAG, "[reply-ui] streaming update failed: $t") }
         }
@@ -3047,7 +3055,7 @@ class HookEntry : IXposedHookLoadPackage {
             try {
                 val card = s.cardRef?.get()
                 if (card != null) {
-                    val targetMethod = card.javaClass.getMethod("configCardPressMenu", JSONObject::class.java)
+                    val targetMethod = card.javaClass.getMethod(api["configCardPressMenu"], JSONObject::class.java)
                     if (targetMethod != null) {
                         targetMethod.isAccessible = true
                         val plain = answer.replace("**", "").replace("`", "")

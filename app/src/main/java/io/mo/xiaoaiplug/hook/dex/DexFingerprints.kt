@@ -14,7 +14,9 @@ private const val TAG = "XiaoAiProbe.Dex"
 
 /** Each rule records its own outcome; ambiguous candidates never silently become a match. */
 object DexFingerprints {
-    fun scan(bridge: DexKitBridge, defaultSymbols: TargetSymbols): DexScanResult {
+    fun scan(bridge: DexKitBridge, defaultSymbols: TargetSymbols, version: Long = 0L): DexScanResult {
+        val api = HostApi(version)
+        if (api.is8431) return scan8431(api) { bridge.getMethodData(it) != null }
         val values = defaultSymbols.toJson()
         val states = defaultSymbols.getDetailedList().associate {
             it.key to SymbolScan(SymbolState.DEFAULT)

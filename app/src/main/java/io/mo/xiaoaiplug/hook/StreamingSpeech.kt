@@ -1,5 +1,7 @@
 package io.mo.xiaoaiplug.hook
 
+import io.mo.xiaoaiplug.hook.dex.HostApi
+
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -25,6 +27,7 @@ import java.util.UUID
  * 哪些 StreamingTextTtsManager 调用是我们发的、哪些是小爱自己的(要挡)。
  */
 internal class StreamingSpeech(
+    private val api: HostApi,
     private val cl: ClassLoader,
     private val streamClass: String,
     private val registryClass: String,
@@ -77,7 +80,7 @@ internal class StreamingSpeech(
 
     /** 用户打断/新一轮开始:停流。音轨由调用方另外掐。**主线程调**。 */
     fun stopOnMain() {
-        if (state == State.STARTED) safeCall("stop")
+        if (state == State.STARTED) safeCall(api.streamStop)
         state = State.STOPPED
     }
 
@@ -88,7 +91,7 @@ internal class StreamingSpeech(
             val id = "xiaoaiplug-" + UUID.randomUUID()
             val registry = cl.loadClass(registryClass)
             val registryInstance = instanceOf(registry) ?: error("no MiClaw registry instance")
-            registry.getMethod("markMiClawResult", String::class.java).invoke(registryInstance, id)
+            registry.getMethod(api["markMiClawResult"], String::class.java).invoke(registryInstance, id)
             val session = call("onStreamStart", id) as? String
             Log.i(TAG, "stream speech start id=$id session=$session")
             if (session != null) State.STARTED else State.FAILED
@@ -120,7 +123,7 @@ internal class StreamingSpeech(
     private fun call(name: String, vararg args: String): Any? {
         val clazz = cl.loadClass(streamClass)
         val instance = instanceOf(clazz) ?: error("no streaming tts instance")
-        val method = clazz.getMethod(name, *Array(args.size) { String::class.java })
+        val method = clazz.getMethod(api[name], *Array(args.size) { String::class.java })
         ourCall.set(true)
         try {
             return method.invoke(instance, *args)
